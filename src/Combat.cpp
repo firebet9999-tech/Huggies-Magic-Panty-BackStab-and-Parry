@@ -17,6 +17,7 @@ namespace {
 		bool victimReleased = false;
 		bool paired = false;
 		bool madeEssential = false;
+		float stabAt = 0;
 	};
 	struct Timed { RE::ActorHandle actor; float left; };
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; };
@@ -73,6 +74,13 @@ namespace {
 
 	RE::TESIdleForm* g_sneakIdle = nullptr;
 	RE::TESIdleForm* g_backIdle = nullptr;
+	// 0 = 한손, 1 = 양손검, 2 = 전투도끼/워해머
+	std::vector<RE::TESIdleForm*> g_pool[3];
+
+	int Category(RE::TESObjectWEAP* w)
+	{
+		return w->IsTwoHandedSword() ? 1 : w->IsTwoHandedAxe() ? 2 : 0;
+	}
 
 	std::string Lower(const char* s)
 	{
@@ -81,12 +89,27 @@ namespace {
 		return out;
 	}
 
-	RE::TESIdleForm* PairedIdle(RE::PlayerCharacter* pc, RE::Actor* target, RE::TESObjectWEAP* w)
+	RE::TESIdleForm* PairedIdle(RE::PlayerCharacter* pc, RE::Actor* target, RE::TESObjectWEAP* w, Kind kind)
 	{
 		const int m = static_cast<int>(Cfg().motion.value + 0.5f);
-		if (m >= 2 || !(w->IsOneHandedSword() || w->IsOneHandedDagger())) return nullptr;
+		if (m >= 2) return nullptr;
 		if (!target->HasKeywordString("ActorTypeNPC") || !pc->HasKeywordString("ActorTypeNPC")) return nullptr;
-		return m == 0 && g_sneakIdle ? g_sneakIdle : g_backIdle;
+		// 한손검/단검 백스탭은 지정 모션 고정
+		if (kind == Kind::kBackstab && (w->IsOneHandedSword() || w->IsOneHandedDagger())) {
+			auto* idle = m == 0 && g_sneakIdle ? g_sneakIdle : g_backIdle;
+			if (idle) return idle;
+		}
+		const int cat = Category(w);
+		const auto& pool = g_pool[cat];
+		if (pool.empty()) return nullptr;
+		const float cfg = cat == 1 ? Cfg().idle2HM.value.load() : cat == 2 ? Cfg().idle2HW.value.load() : Cfg().idle1H.value.load();
+		int index = static_cast<int>(std::lround(cfg));
+		if (index < 0 || index >= static_cast<int>(pool.size())) {
+			static std::mt19937 rng{ std::random_device{}() };
+			index = std::uniform_int_distribution<int>(0, static_cast<int>(pool.size()) - 1)(rng);
+		}
+		if (Cfg().debug) SKSE::log::info("pool {} #{} {}", cat, index, pool[index]->GetFormEditorID());
+		return pool[index];
 	}
 
 	// 페어 모션 중 엔진이 죽이려 해도 죽지 않게 임시로 essential 처리
@@ -113,9 +136,10 @@ namespace {
 					if (auto* m = gs->GetSetting(names[d])) diff = m->data.f;
 			}
 		}
-		const float total = std::fabs(hit.totalDamage) * diff * Cfg().backstabMult.value;
+		const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
+		const float total = std::fabs(hit.totalDamage) * diff * mult;
 		victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -total);
-		Msg("Backstab!");
+		Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
 		if (Cfg().debug) SKSE::log::info("paired stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
 
@@ -187,7 +211,15 @@ namespace {
 		const float oldHeading = pc->data.angle.z;
 		const RE::NiPoint3 newPos{ p.pos.x, p.pos.y, pcPos.z };
 		Place(pc, newPos, p.heading);
-		auto* idle = kind == Kind::kBackstab ? PairedIdle(pc, target.get(), weapon) : nullptr;
+		auto* idle = PairedIdle(pc, target.get(), weapon, kind);
+		if (idle) {
+			if (kind == Kind::kRiposte) EndGroggyAnim(target.get());
+			// 정면 모션이면 서로 마주보게 돌려 시작 시 튀는 것을 줄인다
+			const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
+			                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
+			const float toAttacker = std::atan2(newPos.x - victimPos.x, newPos.y - victimPos.y);
+			target->data.angle.z = backMotion ? toAttacker + core::kPi : toAttacker;
+		}
 		bool paired = false;
 		bool madeEssential = false;
 		if (idle) {
@@ -212,6 +244,8 @@ namespace {
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = paired;
+		const int cat = Category(weapon);
+		g_crit.stabAt = cat == 1 ? Cfg().stabTime2HM.value.load() : cat == 2 ? Cfg().stabTime2HW.value.load() : Cfg().stabTime.value.load();
 		g_crit.madeEssential = madeEssential;
 		// 처리 중에는 그로기 타이머에서 제외
 		std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == g_crit.victim; });
@@ -227,7 +261,7 @@ namespace {
 		if (g_crit.victimReleased) return;
 		g_crit.victimReleased = true;
 		RestoreMortality(victim);
-		if (g_crit.kind == Kind::kRiposte) EndGroggyAnim(victim);
+		if (g_crit.kind == Kind::kRiposte && !g_crit.paired) EndGroggyAnim(victim);
 		if (!victim || victim->IsDead()) return;
 		auto* process = pc->GetActorRuntimeData().currentProcess;
 		const float force = g_crit.paired ? Cfg().launchForce.value.load() : Cfg().knockForce.value.load();
@@ -293,8 +327,8 @@ namespace {
 		const bool lost = !victim || !victim->Is3DLoaded() || pc->IsDead() || pc->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal;
 		if (g_crit.paired) {
 			// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
-			if (!lost && g_crit.hitTime < 0 && g_crit.time >= Cfg().stabTime.value) Stab(pc, victim.get());
-			const float end = std::max(Cfg().launchTime.value.load(), Cfg().stabTime.value + 0.1f);
+			if (!lost && g_crit.hitTime < 0 && g_crit.time >= g_crit.stabAt) Stab(pc, victim.get());
+			const float end = g_crit.stabAt + Cfg().launchDelay.value;
 			if (lost || g_crit.time >= end) {
 				FinishVictim(pc, victim.get());
 				g_crit = {};
@@ -428,9 +462,22 @@ namespace {
 		for (auto& [id, form] : *map) {
 			if (!form || !form->Is(RE::FormType::Idle)) continue;
 			const auto name = Lower(form->GetFormEditorID());
-			if (name.find("back") == std::string::npos || name.find("kill") == std::string::npos) continue;
-			SKSE::log::info("idle candidate {:08X} {}", id, form->GetFormEditorID());
-			if (name.starts_with("pa_1hm") && name.find("sneak") != std::string::npos) g_sneakIdle = form->As<RE::TESIdleForm>();
+			if (!name.starts_with("pa_") || name.find("kill") == std::string::npos) continue;
+			auto* idle = form->As<RE::TESIdleForm>();
+			if (name.starts_with("pa_1hm") && name.find("sneak") != std::string::npos && name.find("back") != std::string::npos) g_sneakIdle = idle;
+			// 다른 골격, 참수, 은신, 블리드아웃 전용 모션은 제외
+			const char* skip[] = { "sneak", "decap", "bleed", "bear", "dragon", "draugr", "falmer", "giant", "troll", "wolf", "saber", "sabre",
+				"spider", "chaurus", "hagraven", "mammoth", "horker", "skeever", "centurion", "sphere", "spriggan", "atronach", "werewolf",
+				"vamp", "ballista", "riekling", "boar", "netch", "lurker", "seeker", "benthic", "gargoyle", "horse", "mount", "dlc" };
+			if (std::ranges::any_of(skip, [&](const char* x) { return name.find(x) != std::string::npos; })) continue;
+			if (name.starts_with("pa_1hm")) g_pool[0].push_back(idle);
+			else if (name.starts_with("pa_2hm")) g_pool[1].push_back(idle);
+			else if (name.starts_with("pa_2hw")) g_pool[2].push_back(idle);
+		}
+		for (int cat = 0; cat < 3; ++cat) {
+			std::ranges::sort(g_pool[cat], {}, [](RE::TESIdleForm* f) { return Lower(f->GetFormEditorID()); });
+			for (std::size_t n = 0; n < g_pool[cat].size(); ++n)
+				SKSE::log::info("pool {} #{} {}", cat, n, g_pool[cat][n]->GetFormEditorID());
 		}
 		SKSE::log::info("sneak idle: {}, backstab idle: {}", g_sneakIdle != nullptr, g_backIdle != nullptr);
 	}
