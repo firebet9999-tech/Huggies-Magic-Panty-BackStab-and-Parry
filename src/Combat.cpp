@@ -30,7 +30,7 @@ namespace {
 
 	void Msg(const char* text)
 	{
-		if (Cfg().notify) RE::DebugNotification(text);
+		if (Cfg().notify) RE::SendHUDMessage::ShowHUDMessage(text);
 	}
 
 	core::Vec2 XY(const RE::NiPoint3& p) { return { p.x, p.y }; }
@@ -171,7 +171,7 @@ namespace {
 
 		if (g_refund > 0) {
 			if (!pc->IsDead())
-				pc->AsActorValueOwner()->RestoreActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kHealth, g_refund);
+				pc->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, g_refund);
 			g_refund = 0;
 		}
 
@@ -265,7 +265,7 @@ namespace {
 			const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value : Cfg().riposteMult.value;
 			const float extra = core::ExtraDamage(amount, mult);
 			if (extra > 0)
-				victim->AsActorValueOwner()->RestoreActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kHealth, -extra);
+				victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -extra);
 			Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
 			if (Cfg().debug) SKSE::log::info("critical: base={:.1f} extra={:.1f} x{:.2f}", amount, extra, mult);
 		}

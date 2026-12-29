@@ -28,9 +28,6 @@ namespace {
 void Register()
 {
 	if (!SKSEMenuFramework::IsInstalled()) return;
-	// 헤더는 DLL 로드 시점에 핸들을 캐시하므로(로드 순서에 따라 null) 여기서 다시 얻는다
-	menuFramework = GetModuleHandle(L"SKSEMenuFramework");
-	if (!menuFramework) return;
 	SKSEMenuFramework::SetSection("Backstab & Riposte");
 	SKSEMenuFramework::AddSectionItem("Settings", Render);
 }

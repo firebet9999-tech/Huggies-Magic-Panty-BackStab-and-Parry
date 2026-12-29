@@ -4,7 +4,8 @@
 // 메뉴(렌더 스레드)와 게임 스레드가 함께 읽으므로 atomic
 struct Settings {
 	struct Float { const char* section; const char* key; const char* label; float def, min, max; std::atomic<float> value{}; };
-	struct Bool { const char* section; const char* key; const char* label; bool def; std::atomic<bool> value{}; };
+	struct Bool { const char* section; const char* key; const char* label; bool def; std::atomic<bool> value{};
+		explicit operator bool() const { return value.load(); } };
 
 	Float backstabMult{ "Damage", "fBackstabMult", "Backstab damage x", 5.f, 1.f, 20.f };
 	Float riposteMult{ "Damage", "fRiposteMult", "Riposte damage x", 3.f, 1.f, 20.f };
