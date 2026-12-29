@@ -15,6 +15,8 @@ namespace {
 		float attackerHeading = 0, victimHeading = 0;
 		float time = 0, hitTime = -1;
 		bool victimReleased = false;
+		bool paired = false;
+		bool madeEssential = false;
 	};
 	struct Timed { RE::ActorHandle actor; float left; };
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; };
@@ -67,6 +69,54 @@ namespace {
 	{
 		a->data.angle.z = heading;
 		a->SetPosition(pos, true);
+	}
+
+	RE::TESIdleForm* g_sneakIdle = nullptr;
+	RE::TESIdleForm* g_backIdle = nullptr;
+
+	std::string Lower(const char* s)
+	{
+		std::string out = s ? s : "";
+		for (auto& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		return out;
+	}
+
+	RE::TESIdleForm* PairedIdle(RE::PlayerCharacter* pc, RE::Actor* target, RE::TESObjectWEAP* w)
+	{
+		const int m = static_cast<int>(Cfg().motion.value + 0.5f);
+		if (m >= 2 || !(w->IsOneHandedSword() || w->IsOneHandedDagger())) return nullptr;
+		if (!target->HasKeywordString("ActorTypeNPC") || !pc->HasKeywordString("ActorTypeNPC")) return nullptr;
+		return m == 0 && g_sneakIdle ? g_sneakIdle : g_backIdle;
+	}
+
+	// 페어 모션 중 엔진이 죽이려 해도 죽지 않게 임시로 essential 처리
+	void RestoreMortality(RE::Actor* victim)
+	{
+		if (g_crit.madeEssential && victim)
+			victim->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
+		g_crit.madeEssential = false;
+	}
+
+	// 페어 모션은 타격 판정이 없으므로 게임의 HitData 로 일반 공격 데미지를 계산
+	void Stab(RE::PlayerCharacter* pc, RE::Actor* victim)
+	{
+		g_crit.hitTime = g_crit.time;
+		RestoreMortality(victim);
+		RE::HitData hit{};
+		hit.Populate(pc, victim, pc->GetEquippedEntryData(false));
+		float diff = 1.0f;
+		if (auto* prefs = RE::INIPrefSettingCollection::GetSingleton()) {
+			if (auto* s = prefs->GetSetting("iDifficulty:GamePlay")) {
+				const char* names[] = { "fDiffMultHPByPCVE", "fDiffMultHPByPCE", "fDiffMultHPByPCN", "fDiffMultHPByPCH", "fDiffMultHPByPCVH", "fDiffMultHPByPCL" };
+				const int d = std::clamp(static_cast<int>(s->data.i), 0, 5);
+				if (auto* gs = RE::GameSettingCollection::GetSingleton())
+					if (auto* m = gs->GetSetting(names[d])) diff = m->data.f;
+			}
+		}
+		const float total = std::fabs(hit.totalDamage) * diff * Cfg().backstabMult.value;
+		victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -total);
+		Msg("Backstab!");
+		if (Cfg().debug) SKSE::log::info("paired stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
 
 	void EndGroggyAnim(RE::Actor* a)
@@ -137,16 +187,35 @@ namespace {
 		const float oldHeading = pc->data.angle.z;
 		const RE::NiPoint3 newPos{ p.pos.x, p.pos.y, pcPos.z };
 		Place(pc, newPos, p.heading);
-		if (!PlayStrike(pc)) {
+		auto* idle = kind == Kind::kBackstab ? PairedIdle(pc, target.get(), weapon) : nullptr;
+		bool paired = false;
+		bool madeEssential = false;
+		if (idle) {
+			auto& flags = target->GetActorRuntimeData().boolFlags;
+			if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
+				flags.set(RE::Actor::BOOL_FLAGS::kEssential);
+				madeEssential = true;
+			}
+			auto* process = pc->GetActorRuntimeData().currentProcess;
+			paired = process && process->SetupSpecialIdle(pc, RE::DEFAULT_OBJECT::kActionIdle, idle, false, false, target.get());
+			if (!paired) {
+				if (madeEssential) flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
+				madeEssential = false;
+				SKSE::log::warn("paired idle rejected, using power attack");
+			}
+		}
+		if (!paired && !PlayStrike(pc)) {
 			Place(pc, oldPos, oldHeading);
 			SKSE::log::warn("strike animation rejected");
 			return false;
 		}
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
+		g_crit.paired = paired;
+		g_crit.madeEssential = madeEssential;
 		// 처리 중에는 그로기 타이머에서 제외
 		std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == g_crit.victim; });
-		if (kind == Kind::kBackstab) {
+		if (kind == Kind::kBackstab && !paired) {
 			target->NotifyAnimationGraph("attackStop");
 			target->NotifyAnimationGraph("staggerStart");
 		}
@@ -157,11 +226,15 @@ namespace {
 	{
 		if (g_crit.victimReleased) return;
 		g_crit.victimReleased = true;
+		RestoreMortality(victim);
 		if (g_crit.kind == Kind::kRiposte) EndGroggyAnim(victim);
 		if (!victim || victim->IsDead()) return;
 		auto* process = pc->GetActorRuntimeData().currentProcess;
-		if (g_crit.hitTime >= 0 && process && Cfg().knockForce.value > 0)
-			process->KnockExplosion(victim, pc->GetPosition(), Cfg().knockForce.value);
+		const float force = g_crit.paired ? Cfg().launchForce.value.load() : Cfg().knockForce.value.load();
+		if (g_crit.hitTime >= 0 && process && force > 0) {
+			if (g_crit.paired) victim->NotifyAnimationGraph("PairEnd");
+			process->KnockExplosion(victim, pc->GetPosition(), force);
+		}
 		g_cooldown.push_back({ g_crit.victim, Cfg().cooldown.value });
 	}
 
@@ -218,6 +291,16 @@ namespace {
 		g_crit.time += dt;
 		auto victim = g_crit.victim.get();
 		const bool lost = !victim || !victim->Is3DLoaded() || pc->IsDead() || pc->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal;
+		if (g_crit.paired) {
+			// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
+			if (!lost && g_crit.hitTime < 0 && g_crit.time >= Cfg().stabTime.value) Stab(pc, victim.get());
+			const float end = std::max(Cfg().launchTime.value.load(), Cfg().stabTime.value + 0.1f);
+			if (lost || g_crit.time >= end) {
+				FinishVictim(pc, victim.get());
+				g_crit = {};
+			}
+			return;
+		}
 		const bool done = g_crit.time >= Cfg().lockSeconds.value;
 
 		if (!lost && !g_crit.victimReleased && g_crit.hitTime >= 0 && g_crit.time - g_crit.hitTime >= Cfg().knockDelay.value)
@@ -260,7 +343,7 @@ namespace {
 			return;
 		}
 
-		if (attacker == pc && g_crit.active && g_crit.hitTime < 0 && victim->GetHandle() == g_crit.victim) {
+		if (attacker == pc && g_crit.active && !g_crit.paired && g_crit.hitTime < 0 && victim->GetHandle() == g_crit.victim) {
 			g_crit.hitTime = g_crit.time;
 			const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value : Cfg().riposteMult.value;
 			const float extra = core::ExtraDamage(amount, mult);
@@ -295,6 +378,27 @@ namespace {
 		static inline REL::Relocation<decltype(thunk)> original;
 	};
 
+	// 처리 중인 두 캐릭터의 KillActor 만 무시
+	template <int ID>
+	struct AnimHook {
+		static RE::BSEventNotifyControl thunk(RE::BSTEventSink<RE::BSAnimationGraphEvent>* sink,
+			const RE::BSAnimationGraphEvent* event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* source)
+		{
+			if (event && event->holder) {
+				std::scoped_lock l(g_lock);
+				if (g_crit.active && g_crit.paired && Lower(event->tag.c_str()) == "killactor") {
+					auto victim = g_crit.victim.get();
+					if (event->holder == victim.get() || event->holder == RE::PlayerCharacter::GetSingleton()) {
+						if (Cfg().debug) SKSE::log::info("blocked KillActor");
+						return RE::BSEventNotifyControl::kContinue;
+					}
+				}
+			}
+			return original(sink, event, source);
+		}
+		static inline REL::Relocation<decltype(thunk)> original;
+	};
+
 	struct AttackHook {
 		static void thunk(RE::AttackBlockHandler* self, RE::ButtonEvent* event, RE::PlayerControlsData* data)
 		{
@@ -314,6 +418,24 @@ namespace {
 	};
 }
 
+namespace {
+	void FindIdles()
+	{
+		g_backIdle = RE::TESForm::LookupByID<RE::TESIdleForm>(0x000F465A);  // pa_1HMKillMoveBackStab
+		const auto& [map, lock] = RE::TESForm::GetAllForms();
+		RE::BSReadLockGuard guard{ lock };
+		if (!map) return;
+		for (auto& [id, form] : *map) {
+			if (!form || !form->Is(RE::FormType::Idle)) continue;
+			const auto name = Lower(form->GetFormEditorID());
+			if (name.find("back") == std::string::npos || name.find("kill") == std::string::npos) continue;
+			SKSE::log::info("idle candidate {:08X} {}", id, form->GetFormEditorID());
+			if (name.starts_with("pa_1hm") && name.find("sneak") != std::string::npos) g_sneakIdle = form->As<RE::TESIdleForm>();
+		}
+		SKSE::log::info("sneak idle: {}, backstab idle: {}", g_sneakIdle != nullptr, g_backIdle != nullptr);
+	}
+}
+
 void InstallHooks()
 {
 	REL::Relocation<std::uintptr_t> character{ RE::VTABLE_Character[0] };
@@ -323,6 +445,11 @@ void InstallHooks()
 	UpdateHook::original = player.write_vfunc(0xAD, UpdateHook::thunk);
 	REL::Relocation<std::uintptr_t> attack{ RE::VTABLE_AttackBlockHandler[0] };
 	AttackHook::original = attack.write_vfunc(0x4, AttackHook::thunk);
+	REL::Relocation<std::uintptr_t> npcAnim{ RE::VTABLE_Character[2] };
+	AnimHook<0>::original = npcAnim.write_vfunc(0x1, AnimHook<0>::thunk);
+	REL::Relocation<std::uintptr_t> pcAnim{ RE::VTABLE_PlayerCharacter[2] };
+	AnimHook<1>::original = pcAnim.write_vfunc(0x1, AnimHook<1>::thunk);
+	FindIdles();
 }
 
 void Reset()
@@ -341,6 +468,7 @@ void ReleaseAll()
 	for (auto& g : g_groggy)
 		if (g.started) EndGroggyAnim(g.actor.get().get());
 	g_groggy.clear();
+	RestoreMortality(g_crit.victim.get().get());
 	if (g_crit.active && g_crit.kind == Kind::kRiposte && !g_crit.victimReleased) EndGroggyAnim(g_crit.victim.get().get());
 	g_crit = {};
 }

@@ -21,6 +21,12 @@ struct Settings {
 	Float knockForce{ "Critical", "fKnockdownForce", "Knockdown force", 1.5f, 0.f, 10.f };
 	Float cooldown{ "Critical", "fVictimCooldown", "Same target cooldown (sec)", 6.f, 0.f, 30.f };
 
+	// 0=은신 후방 킬 모션, 1=BackStab 킬 모션, 2=강공격 (한손검/단검 + 인간 NPC)
+	Float motion{ "Paired", "iBackstabMotion", "Motion 0:sneak 1:backstab 2:power", 0.f, 0.f, 2.f };
+	Float stabTime{ "Paired", "fStabTime", "Stab damage time (sec)", 1.2f, 0.1f, 5.f };
+	Float launchTime{ "Paired", "fLaunchTime", "Ragdoll launch time (sec)", 2.0f, 0.2f, 7.f };
+	Float launchForce{ "Paired", "fLaunchForce", "Ragdoll launch force", 8.f, 0.f, 30.f };
+
 	Float parryWindow{ "Parry", "fParryWindow", "Parry window (sec)", 0.3f, 0.05f, 1.f };
 	Float parryCooldown{ "Parry", "fWhiffCooldown", "Failed parry cooldown (sec)", 0.5f, 0.f, 3.f };
 	Float groggy{ "Parry", "fGroggySeconds", "Groggy duration (sec)", 3.f, 1.f, 10.f };
@@ -35,7 +41,8 @@ struct Settings {
 	template <class F> void ForEachFloat(F&& f)
 	{
 		for (auto* p : { &backstabMult, &riposteMult, &range, &behindCone, &frontCone, &dist1H, &distDagger, &dist2H,
-				 &lockSeconds, &knockDelay, &knockForce, &cooldown, &parryWindow, &parryCooldown, &groggy }) f(*p);
+				 &lockSeconds, &knockDelay, &knockForce, &cooldown, &parryWindow, &parryCooldown, &groggy,
+				 &motion, &stabTime, &launchTime, &launchForce }) f(*p);
 	}
 	template <class F> void ForEachBool(F&& f)
 	{
