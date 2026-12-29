@@ -1,0 +1,20 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: vcpkg
+        shell: pwsh
+        run: |
+          git clone https://github.com/microsoft/vcpkg C:\vcpkg-full
+          C:\vcpkg-full\bootstrap-vcpkg.bat
+          echo "VCPKG_ROOT=C:\vcpkg-full" >> $env:GITHUB_ENV
+      - name: build
+        shell: pwsh
+        run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BackstabRiposte
+          path: dist
