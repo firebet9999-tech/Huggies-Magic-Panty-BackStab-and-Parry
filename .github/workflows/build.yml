@@ -16,5 +16,5 @@ jobs:
         run: ./build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: BackstabRiposte
+          name: Huggies Magic Panty BackStab and Parry
           path: dist
