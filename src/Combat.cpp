@@ -171,10 +171,10 @@ namespace {
 	void Stab(RE::PlayerCharacter* pc, RE::Actor* victim)
 	{
 		g_crit.hitTime = g_crit.time;
-		RestoreMortality(victim);
 		RE::HitData hit{};
 		hit.Populate(pc, victim, pc->GetEquippedEntryData(false));
 		float diff = 1.0f;
+		if (Cfg().applyDifficulty)
 		if (auto* prefs = RE::INIPrefSettingCollection::GetSingleton()) {
 			if (auto* s = prefs->GetSetting("iDifficulty:GamePlay")) {
 				const char* names[] = { "fDiffMultHPByPCVE", "fDiffMultHPByPCE", "fDiffMultHPByPCN", "fDiffMultHPByPCH", "fDiffMultHPByPCVH", "fDiffMultHPByPCL" };
@@ -183,8 +183,20 @@ namespace {
 					if (auto* m = gs->GetSetting(names[d])) diff = m->data.f;
 			}
 		}
+		float base = std::fabs(hit.totalDamage);
+		float armor = 0.0f;
+		// HitData 가 이미 방어도를 뺐으면 다시 적용하지 않는다
+		if (Cfg().applyArmor && hit.resistedPhysicalDamage <= 0.0f) {
+			const float rating = std::max(0.0f, victim->AsActorValueOwner()->GetActorValue(RE::ActorValue::kDamageResist));
+			armor = std::min(rating * 0.12f, 80.0f) / 100.0f;
+			base *= 1.0f - armor;
+		}
+		SKSE::log::info("[diag] hitdata: total={:.1f} physical={:.1f} resisted={:.1f} armorApplied={:.2f}", hit.totalDamage,
+			hit.physicalDamage, hit.resistedPhysicalDamage, armor);
 		const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
-		const float total = std::fabs(hit.totalDamage) * diff * mult;
+		const float total = base * diff * mult;
+		const bool lethal = total >= Health(victim);
+		if (lethal) RestoreMortality(victim);  // 진짜 치명타일 때만 죽을 수 있게
 		const float before = Health(victim);
 		ChangeHealth(victim, -total);
 		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
@@ -234,6 +246,10 @@ namespace {
 			r.time += dt;
 			if (r.nextGetUp < 0) r.nextGetUp = Cfg().getUpDelay.value;
 			ClearKillMove(a.get());
+			if (r.madeEssential && r.time > 1.0f) {
+				EndRecover(r);
+				r.madeEssential = false;
+			}
 			const auto knock = a->AsActorState()->GetKnockState();
 			const bool rising = knock == RE::KNOCK_STATE_ENUM::kGetUp;
 			if (rising && !r.cut) {
@@ -357,7 +373,6 @@ namespace {
 		auto play = [&]() { return process->SetupSpecialIdle(pc, RE::DEFAULT_OBJECT::kActionIdle, idle, false, false, target.get()); };
 		ClearKillMove(pc);
 		ClearKillMove(target.get());
-		target->NotifyAnimationGraph("IdleForceDefaultState");
 		bool started = play();
 		if (!started && kind == Kind::kRiposte) {
 			EndGroggyAnim(target.get());
@@ -367,6 +382,7 @@ namespace {
 			SKSE::log::info("[diag] rejected state: pcKillMove={} targetKillMove={} pcAttacking={} pcSneak={} dz={:.0f}",
 				pc->IsInKillMove(), target->IsInKillMove(), pc->IsAttacking(), pc->IsSneaking(), victimPos.z - pcPos.z);
 			pc->NotifyAnimationGraph("attackStop");
+			target->NotifyAnimationGraph("IdleForceDefaultState");
 			auto* first = idle;
 			for (auto* other : g_pool[Category(weapon)]) {
 				if (other == first) continue;
@@ -392,6 +408,7 @@ namespace {
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = true;
+		SKSE::log::info("[diag] motion: {}", idle->GetFormEditorID());
 		if (Cfg().invulnerable) SetPlayerGhost(true);
 		g_ghostLeft = 0;
 		const int cat = Category(weapon);
@@ -406,15 +423,23 @@ namespace {
 	{
 		if (g_crit.victimReleased) return;
 		g_crit.victimReleased = true;
-		RestoreMortality(victim);
 		if (!victim || victim->IsDead()) return;
 		SKSE::log::info("[diag] health at finish {:.1f}", Health(victim));
+		if (g_crit.hitTime >= 0 && Health(victim) <= 0.0f) {
+			// 모션 중에는 처치가 보류될 수 있으므로 한 번 더
+			ClearKillMove(victim);
+			RestoreMortality(victim);
+			victim->KillImpl(pc, 0.0f, true, true);
+			SKSE::log::info("[diag] lethal at finish: dead={}", victim->IsDead());
+			return;
+		}
 		auto* process = pc->GetActorRuntimeData().currentProcess;
 		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
 		if (g_crit.hitTime >= 0 && process && force >= 0) {
 			victim->NotifyAnimationGraph("PairEnd");
 			victim->NotifyAnimationGraph("IdleForceDefaultState");
 			Recover r{ g_crit.victim };
+			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			g_recover.push_back(r);
 			process->KnockExplosion(victim, pc->GetPosition(), force);
 		}
@@ -486,6 +511,7 @@ namespace {
 			FinishVictim(pc, victim.get());
 			ClearKillMove(pc);
 			ClearKillMove(victim.get());
+			RestoreMortality(victim.get());
 			g_ghostLeft = Cfg().ghostExtra.value;  // 플레이어 모션이 끝날 때까지 유지
 			g_crit = {};
 		}
@@ -654,7 +680,7 @@ namespace {
 			auto* idle = form->As<RE::TESIdleForm>();
 			if (name.starts_with("pa_1hm") && name.find("sneak") != std::string::npos && name.find("back") != std::string::npos) g_sneakIdle = idle;
 			// 다른 골격, 참수, 은신, 블리드아웃 전용 모션은 제외
-			const char* skip[] = { "sneak", "decap", "bleed", "bear", "dragon", "draugr", "falmer", "giant", "troll", "wolf", "saber", "sabre",
+			const char* skip[] = { "shortj", "sneak", "decap", "bleed", "bear", "dragon", "draugr", "falmer", "giant", "troll", "wolf", "saber", "sabre",
 				"spider", "chaurus", "hagraven", "mammoth", "horker", "skeever", "centurion", "sphere", "spriggan", "atronach", "werewolf",
 				"vamp", "ballista", "riekling", "boar", "netch", "lurker", "seeker", "benthic", "gargoyle", "horse", "mount", "dlc" };
 			if (std::ranges::any_of(skip, [&](const char* x) { return name.find(x) != std::string::npos; })) continue;

@@ -40,6 +40,8 @@ struct Settings {
 	Float parryCooldown{ "Parry", "fWhiffCooldown", "패링 실패 후 대기(초)", 0.5f, 0.f, 3.f };
 	Float groggy{ "Parry", "fGroggySeconds", "그로기 시간(초)", 3.f, 1.f, 10.f };
 
+	Bool applyDifficulty{ "Damage", "bApplyDifficulty", "난이도 배율 적용", true };
+	Bool applyArmor{ "Damage", "bApplyArmor", "방어도 적용", true };
 	Bool parryEffect{ "General", "bParryEffect", "패링 성공 발광/효과음", true };
 	Bool backstabOn{ "General", "bBackstab", "백스탭 사용", true };
 	Bool parryOn{ "General", "bParry", "패링/앞잡 사용", true };
@@ -56,7 +58,7 @@ struct Settings {
 	}
 	template <class F> void ForEachBool(F&& f)
 	{
-		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &notify, &debug, &parryEffect }) f(*p);
+		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &notify, &debug, &parryEffect, &applyDifficulty, &applyArmor }) f(*p);
 	}
 
 	static Settings& Get();
