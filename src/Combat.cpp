@@ -166,10 +166,15 @@ namespace {
 	bool TryCritical(RE::PlayerCharacter* pc)
 	{
 		if (g_crit.active) return true;
-		if (!Usable(pc) || pc->IsAttacking() || pc->IsBlocking() || !pc->AsActorState()->IsWeaponDrawn()) return false;
+		const bool dbg = static_cast<bool>(Cfg().debug);
 		auto* weapon = MeleeWeapon(pc);
 		auto* lists = RE::ProcessLists::GetSingleton();
-		if (!weapon || !lists) return false;
+		if (!Usable(pc) || pc->IsAttacking() || pc->IsBlocking() || !pc->AsActorState()->IsWeaponDrawn() || !weapon || !lists) {
+			if (dbg) SKSE::log::info("attack: player not ready (usable={} attacking={} blocking={} drawn={} melee={})",
+				Usable(pc), pc->IsAttacking(), pc->IsBlocking(), pc->AsActorState()->IsWeaponDrawn(), weapon != nullptr);
+			return false;
+		}
+		if (dbg) SKSE::log::info("attack: searching target");
 
 		const auto pcPos = pc->GetPosition();
 		float best = Cfg().range.value;
@@ -181,6 +186,10 @@ namespace {
 			if (!actor || actor.get() == pc || !Usable(actor.get()) || !Humanoid(actor.get())) continue;
 			const auto pos = actor->GetPosition();
 			const float d = core::Distance(XY(pcPos), XY(pos));
+			if (dbg && d < 300.0f)
+				SKSE::log::info("  {}: dist={:.0f} dz={:.0f} inFrontOfMe={} behindTarget={} hostile={}", actor->GetName(), d, pos.z - pcPos.z,
+					core::InCone(XY(pcPos), pc->data.angle.z, XY(pos), 120.0f, false),
+					core::InCone(XY(pos), actor->data.angle.z, XY(pcPos), Cfg().behindCone.value, true), actor->IsHostileToActor(pc));
 			if (d >= best || std::fabs(pos.z - pcPos.z) > 48.0f) continue;
 			if (!core::InCone(XY(pcPos), pc->data.angle.z, XY(pos), 120.0f, false)) continue;
 
