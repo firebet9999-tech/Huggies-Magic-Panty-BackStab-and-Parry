@@ -26,8 +26,11 @@ namespace {
 	Critical g_crit;
 	std::vector<Groggy> g_groggy;
 	std::vector<Timed> g_cooldown;
-	float g_blockTime = 0, g_whiff = 0, g_refund = 0;
-	bool g_wasBlocking = false, g_windowOpen = false, g_swallowAttack = false;
+	float g_blockTime = 0, g_whiff = 0;
+	bool g_wasBlocking = false, g_windowOpen = false;
+	bool g_attackPressed = false;
+	float g_lastHealth = 0, g_victimHealth = 0, g_critHealth = 0;
+	RE::ActorHandle g_parried;
 
 	Settings& Cfg() { return Settings::Get(); }
 
@@ -37,6 +40,8 @@ namespace {
 	}
 
 	core::Vec2 XY(const RE::NiPoint3& p) { return { p.x, p.y }; }
+
+	float Health(RE::Actor* a) { return a->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth); }
 
 	bool Usable(RE::Actor* a)
 	{
@@ -193,7 +198,7 @@ namespace {
 		const bool dbg = true;  // 진단용 빌드
 		auto* weapon = MeleeWeapon(pc);
 		auto* lists = RE::ProcessLists::GetSingleton();
-		if (!Usable(pc) || pc->IsAttacking() || pc->IsBlocking() || !pc->AsActorState()->IsWeaponDrawn() || !weapon || !lists) {
+		if (!Usable(pc) || pc->IsBlocking() || !pc->AsActorState()->IsWeaponDrawn() || !weapon || !lists) {
 			if (dbg) SKSE::log::info("attack: player not ready (usable={} attacking={} blocking={} drawn={} melee={})",
 				Usable(pc), pc->IsAttacking(), pc->IsBlocking(), pc->AsActorState()->IsWeaponDrawn(), weapon != nullptr);
 			return false;
@@ -235,6 +240,10 @@ namespace {
 			kind = k;
 		}
 		if (!target) return false;
+
+		if (pc->IsAttacking()) pc->NotifyAnimationGraph("attackStop");
+		g_victimHealth = Health(target.get());
+		g_critHealth = Health(pc);
 
 		const auto victimPos = target->GetPosition();
 		const float heading = target->data.angle.z;
@@ -309,12 +318,6 @@ namespace {
 	{
 		if (dt <= 0) return;
 
-		if (g_refund > 0) {
-			if (!pc->IsDead())
-				pc->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, g_refund);
-			g_refund = 0;
-		}
-
 		// 패링 창: 방어를 시작한 순간부터
 		const bool blocking = pc->IsBlocking();
 		g_whiff = std::max(0.0f, g_whiff - dt);
@@ -385,58 +388,83 @@ namespace {
 		if (!g_crit.victimReleased && !victim->IsDead()) Place(victim.get(), g_crit.victimPos, g_crit.victimHeading);
 	}
 
-	void OnHealthDamage(RE::Actor* victim, RE::Actor* attacker, float damage)
+	void OnHit(RE::Actor* victim, RE::Actor* attacker, bool blocked)
 	{
 		auto* pc = RE::PlayerCharacter::GetSingleton();
-		if (!pc || !victim || !attacker || victim == attacker) return;
-		const float amount = std::fabs(damage);
-		if (amount <= 0) return;
-
+		if (!pc) return;
 		if (victim == pc) {
-			if (g_crit.active && Cfg().invulnerable) {
-				g_refund += amount;
-				return;
-			}
-			SKSE::log::info("[diag] player hit: dmg={:.1f} blocking={} window={} blockTime={:.2f} attackerAttacking={} melee={}",
-				amount, pc->IsBlocking(), g_windowOpen, g_blockTime, attacker->IsAttacking(), MeleeWeapon(attacker) != nullptr);
-			if (!Cfg().parryOn || !g_windowOpen || !pc->IsBlocking() || g_blockTime > Cfg().parryWindow.value) return;
-			if (!attacker->IsAttacking() || !MeleeWeapon(attacker)) return;
-			const auto a = XY(attacker->GetPosition()), p = XY(pc->GetPosition());
-			if (core::Distance(a, p) > 260.0f || !core::InCone(p, pc->data.angle.z, a, 140.0f, false)) return;
-			g_refund += amount;
+			SKSE::log::info("[diag] player hit: blocked={} window={} blockTime={:.2f} melee={}", blocked, g_windowOpen, g_blockTime,
+				MeleeWeapon(attacker) != nullptr);
+			if (!Cfg().parryOn || !blocked || !g_windowOpen || g_blockTime > Cfg().parryWindow.value || !MeleeWeapon(attacker)) return;
 			g_windowOpen = false;  // 방어 1회당 패링 1회
-			if (Humanoid(attacker) && Usable(attacker)) {
-				const auto h = attacker->GetHandle();
-				std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == h; });
-				g_groggy.push_back({ h, Cfg().groggy.value, 0.1f, {}, 0, false });
-				Msg("Parry!");
-			}
+			if (Humanoid(attacker) && Usable(attacker)) g_parried = attacker->GetHandle();
 			return;
 		}
+		if (attacker == pc && g_crit.active && !g_crit.paired && g_crit.hitTime < 0 && victim->GetHandle() == g_crit.victim)
+			g_crit.hitTime = g_crit.time;  // 배율은 다음 Update 에서 적용
+	}
 
-		if (attacker == pc && g_crit.active && !g_crit.paired && g_crit.hitTime < 0 && victim->GetHandle() == g_crit.victim) {
-			g_crit.hitTime = g_crit.time;
-			const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value : Cfg().riposteMult.value;
-			const float extra = core::ExtraDamage(amount, mult);
-			if (extra > 0)
-				victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -extra);
+	// 패링 성공 처리, 강공격 추가 데미지, 처리 중 무적
+	void ApplyPending(RE::PlayerCharacter* pc)
+	{
+		auto* values = pc->AsActorValueOwner();
+		float health = Health(pc);
+		if (auto attacker = g_parried.get()) {
+			if (!pc->IsDead() && g_lastHealth > health) values->RestoreActorValue(RE::ActorValue::kHealth, g_lastHealth - health);
+			const auto h = g_parried;
+			std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == h; });
+			g_groggy.push_back({ h, Cfg().groggy.value, 0.1f, {}, 0, false });
+			Msg("Parry!");
+		}
+		g_parried = {};
+		health = Health(pc);
+		if (g_crit.active && Cfg().invulnerable && !pc->IsDead() && health < g_critHealth)
+			values->RestoreActorValue(RE::ActorValue::kHealth, g_critHealth - health);
+		g_lastHealth = Health(pc);
+
+		if (g_crit.active && !g_crit.paired && g_crit.hitTime >= 0 && g_victimHealth > 0) {
+			auto victim = g_crit.victim.get();
+			if (!victim) return;
+			const float dealt = std::max(0.0f, g_victimHealth - Health(victim.get()));
+			if (dealt <= 0) return;
+			const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
+			victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -core::ExtraDamage(dealt, mult));
+			g_victimHealth = 0;  // 한 번만
 			Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
-			if (Cfg().debug) SKSE::log::info("critical: base={:.1f} extra={:.1f} x{:.2f}", amount, extra, mult);
 		}
 	}
 
-	// vtable 훅만 사용 (함수 내부 오프셋 의존 없음)
-	template <int ID>
-	struct HealthHook {
-		static void thunk(RE::Actor* self, RE::Actor* attacker, float damage)
+	struct HitSink : RE::BSTEventSink<RE::TESHitEvent> {
+		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
 		{
-			{
-				std::scoped_lock l(g_lock);
-				OnHealthDamage(self, attacker, damage);
+			if (e && e->target && e->cause && !e->projectile) {
+				auto* victim = e->target->As<RE::Actor>();
+				auto* attacker = e->cause->As<RE::Actor>();
+				if (victim && attacker && victim != attacker) {
+					std::scoped_lock l(g_lock);
+					OnHit(victim, attacker, e->flags.any(RE::TESHitEvent::Flag::kHitBlocked));
+				}
 			}
-			original(self, attacker, damage);
+			return RE::BSEventNotifyControl::kContinue;
 		}
-		static inline REL::Relocation<decltype(thunk)> original;
+	};
+
+	struct InputSink : RE::BSTEventSink<RE::InputEvent*> {
+		RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* list, RE::BSTEventSource<RE::InputEvent*>*) override
+		{
+			auto* ui = RE::UI::GetSingleton();
+			auto* events = RE::UserEvents::GetSingleton();
+			if (!list || !events || !ui || ui->GameIsPaused()) return RE::BSEventNotifyControl::kContinue;
+			for (auto* e = *list; e; e = e->next) {
+				auto* button = e->AsButtonEvent();
+				if (button && button->IsDown() && button->QUserEvent() == events->rightAttack) {
+					std::scoped_lock l(g_lock);
+					SKSE::log::info("[diag] attack button");
+					g_attackPressed = true;
+				}
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
 	};
 
 	struct UpdateHook {
@@ -449,6 +477,8 @@ namespace {
 				SKSE::log::info("[diag] player update hook OK");
 			}
 			std::scoped_lock l(g_lock);
+			ApplyPending(self);
+			if (std::exchange(g_attackPressed, false) && dt > 0) TryCritical(self);
 			Update(self, dt);
 		}
 		static inline REL::Relocation<decltype(thunk)> original;
@@ -475,25 +505,7 @@ namespace {
 		static inline REL::Relocation<decltype(thunk)> original;
 	};
 
-	struct AttackHook {
-		static void thunk(RE::AttackBlockHandler* self, RE::ButtonEvent* event, RE::PlayerControlsData* data)
-		{
-			auto* pc = RE::PlayerCharacter::GetSingleton();
-			auto* events = RE::UserEvents::GetSingleton();
-			if (event && event->IsDown())
-				SKSE::log::info("[diag] button '{}'", event->QUserEvent().c_str());
-			if (pc && events && event && event->QUserEvent() == events->rightAttack) {
-				std::scoped_lock l(g_lock);
-				if (event->IsDown()) g_swallowAttack = TryCritical(pc);
-				if (g_swallowAttack || g_crit.active) {
-					if (event->IsUp()) g_swallowAttack = false;
-					return;
-				}
-			}
-			original(self, event, data);
-		}
-		static inline REL::Relocation<decltype(thunk)> original;
-	};
+
 }
 
 namespace {
@@ -529,13 +541,12 @@ namespace {
 
 void InstallHooks()
 {
-	REL::Relocation<std::uintptr_t> character{ RE::VTABLE_Character[0] };
-	HealthHook<0>::original = character.write_vfunc(0x104, HealthHook<0>::thunk);
 	REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
-	HealthHook<1>::original = player.write_vfunc(0x104, HealthHook<1>::thunk);
 	UpdateHook::original = player.write_vfunc(0xAD, UpdateHook::thunk);
-	REL::Relocation<std::uintptr_t> attack{ RE::VTABLE_AttackBlockHandler[0] };
-	AttackHook::original = attack.write_vfunc(0x4, AttackHook::thunk);
+	static HitSink hitSink;
+	static InputSink inputSink;
+	if (auto* holder = RE::ScriptEventSourceHolder::GetSingleton()) holder->AddEventSink<RE::TESHitEvent>(&hitSink);
+	if (auto* input = RE::BSInputDeviceManager::GetSingleton()) input->AddEventSink(&inputSink);
 	REL::Relocation<std::uintptr_t> npcAnim{ RE::VTABLE_Character[2] };
 	AnimHook<0>::original = npcAnim.write_vfunc(0x1, AnimHook<0>::thunk);
 	REL::Relocation<std::uintptr_t> pcAnim{ RE::VTABLE_PlayerCharacter[2] };
@@ -549,8 +560,10 @@ void Reset()
 	g_crit = {};
 	g_groggy.clear();
 	g_cooldown.clear();
-	g_blockTime = g_whiff = g_refund = 0;
-	g_wasBlocking = g_windowOpen = g_swallowAttack = false;
+	g_blockTime = g_whiff = 0;
+	g_wasBlocking = g_windowOpen = g_attackPressed = false;
+	g_lastHealth = g_victimHealth = g_critHealth = 0;
+	g_parried = {};
 }
 
 void ReleaseAll()
