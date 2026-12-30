@@ -3,7 +3,7 @@
 #include "Core.h"
 
 namespace {
-	const std::filesystem::path kPath = "Data/SKSE/Plugins/BackstabRiposte.ini";
+	const std::filesystem::path kPath = "Data/SKSE/Plugins/HMPCombat.ini";
 }
 
 Settings& Settings::Get()

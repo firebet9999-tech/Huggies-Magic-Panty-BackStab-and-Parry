@@ -23,7 +23,7 @@ namespace {
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; };
 
 	// 날려진 NPC: 일어난 뒤까지 KillActor 차단 + 임시 essential
-	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; };
+	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; bool sheathed = false, redrawn = false; };
 	std::vector<Recover> g_recover;
 
 	std::recursive_mutex g_lock;
@@ -258,7 +258,6 @@ namespace {
 				const float cutAfter = Cfg().getUpCut.value;
 				if (cutAfter > 0 && r.rising >= cutAfter) {
 					a->NotifyAnimationGraph("GetUpExit");
-					a->NotifyAnimationGraph("IdleForceDefaultState");
 					a->AsActorState()->actorState1.knockState = RE::KNOCK_STATE_ENUM::kNormal;
 					r.cut = true;
 					SKSE::log::info("[diag] get-up cut after {:.2f}s", r.rising);
@@ -272,13 +271,22 @@ namespace {
 				}
 			} else if (r.time > 0.5f) {
 				// 남아 있는 페어 모션 상태를 초기화
-				if (r.stood == 0) {
-					a->NotifyAnimationGraph("IdleForceDefaultState");
-					a->EvaluatePackage(false, false);  // 전투 AI 재개
-				}
 				r.stood += dt;
+				// 그래프와 무기 상태를 다시 맞춘다: 집어넣었다가 다시 뽑기
+				if (!r.sheathed && r.stood >= 0.1f) {
+					r.sheathed = true;
+					if (a->AsActorState()->IsWeaponDrawn()) a->DrawWeaponMagicHands(false);
+					else r.redrawn = true;
+				} else if (r.sheathed && !r.redrawn && r.stood >= 0.9f) {
+					r.redrawn = true;
+					a->DrawWeaponMagicHands(true);
+					a->EvaluatePackage(false, true);  // AI 재설정
+				}
 			}
-			if (r.stood < 3.0f && r.time < 20.0f) return false;
+			if (r.stood < 5.0f && r.time < 20.0f) return false;
+			SKSE::log::info("[diag] after get-up: combat={} drawn={} attackState={} attackDisabled={} killMove={}", a->IsInCombat(),
+				a->AsActorState()->IsWeaponDrawn(), static_cast<int>(a->AsActorState()->GetAttackState()),
+				a->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kAttackingDisabled), a->IsInKillMove());
 			EndRecover(r);
 			return true;
 		});
@@ -382,7 +390,6 @@ namespace {
 			SKSE::log::info("[diag] rejected state: pcKillMove={} targetKillMove={} pcAttacking={} pcSneak={} dz={:.0f}",
 				pc->IsInKillMove(), target->IsInKillMove(), pc->IsAttacking(), pc->IsSneaking(), victimPos.z - pcPos.z);
 			pc->NotifyAnimationGraph("attackStop");
-			target->NotifyAnimationGraph("IdleForceDefaultState");
 			auto* first = idle;
 			for (auto* other : g_pool[Category(weapon)]) {
 				if (other == first) continue;
@@ -437,7 +444,6 @@ namespace {
 		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
 		if (g_crit.hitTime >= 0 && process && force >= 0) {
 			victim->NotifyAnimationGraph("PairEnd");
-			victim->NotifyAnimationGraph("IdleForceDefaultState");
 			Recover r{ g_crit.victim };
 			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			g_recover.push_back(r);

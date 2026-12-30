@@ -24,5 +24,5 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
 cmake --build build --config Release; Check
 
 New-Item -ItemType Directory -Force dist/SKSE/Plugins | Out-Null
-Copy-Item build/Release/BackstabRiposte.dll dist/SKSE/Plugins/
+Copy-Item build/Release/HMPCombat.dll dist/SKSE/Plugins/
 Write-Host "완료: dist 폴더를 모드 매니저로 설치하세요"

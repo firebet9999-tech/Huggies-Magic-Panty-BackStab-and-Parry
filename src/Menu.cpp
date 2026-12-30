@@ -30,7 +30,7 @@ namespace {
 void Register()
 {
 	if (!SKSEMenuFramework::IsInstalled()) return;
-	SKSEMenuFramework::SetSection("백스탭 & 앞잡");
+	SKSEMenuFramework::SetSection("HMP Combat");
 	SKSEMenuFramework::AddSectionItem("설정", Render);
 }
 }
