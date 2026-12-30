@@ -37,9 +37,10 @@ struct Settings {
 	Float parryCooldown{ "Parry", "fWhiffCooldown", "Failed parry cooldown (sec)", 0.5f, 0.f, 3.f };
 	Float groggy{ "Parry", "fGroggySeconds", "Groggy duration (sec)", 3.f, 1.f, 10.f };
 
+	Bool parryEffect{ "General", "bParryEffect", "Parry glow and sound", true };
 	Bool backstabOn{ "General", "bBackstab", "Enable backstab", true };
 	Bool parryOn{ "General", "bParry", "Enable parry / riposte", true };
-	Bool hostileOnly{ "General", "bHostileOnly", "Backstab hostile targets only", true };
+	Bool hostileOnly{ "General", "bHostileOnly", "Backstab hostile targets only", false };
 	Bool invulnerable{ "General", "bInvulnerableDuringCritical", "No damage during critical", true };
 	Bool notify{ "General", "bNotify", "Show messages", true };
 	Bool debug{ "General", "bDebugLog", "Debug log", false };
@@ -52,7 +53,7 @@ struct Settings {
 	}
 	template <class F> void ForEachBool(F&& f)
 	{
-		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &notify, &debug }) f(*p);
+		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &notify, &debug, &parryEffect }) f(*p);
 	}
 
 	static Settings& Get();

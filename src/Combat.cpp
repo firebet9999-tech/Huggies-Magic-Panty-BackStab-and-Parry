@@ -143,6 +143,30 @@ namespace {
 		if (Cfg().debug) SKSE::log::info("paired stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
 
+	// ESP 없이 바닐라 영혼 포획(보라색) 셰이더를 빌려 쓴다
+	RE::TESEffectShader* ParryShader()
+	{
+		for (RE::FormID id : { 0x0004DBA4u, 0x0005AD5Cu }) {  // Soul Trap, Oakflesh
+			auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(id);
+			if (!spell || spell->effects.empty()) continue;
+			auto* effect = spell->effects[0] ? spell->effects[0]->baseEffect : nullptr;
+			if (!effect) continue;
+			if (effect->data.effectShader) return effect->data.effectShader;
+			if (effect->data.enchantShader) return effect->data.enchantShader;
+		}
+		return nullptr;
+	}
+
+	void ShowGroggy(RE::Actor* a, float seconds)
+	{
+		if (!Cfg().parryEffect) return;
+		RE::PlaySound("UISkillIncreaseSD");
+		if (auto* shader = ParryShader())
+			a->ApplyEffectShader(shader, seconds);
+		else
+			SKSE::log::warn("parry shader not found");
+	}
+
 	void EndGroggyAnim(RE::Actor* a)
 	{
 		if (a && !a->IsDead()) a->NotifyAnimationGraph("BleedOutStop");
@@ -166,7 +190,7 @@ namespace {
 	bool TryCritical(RE::PlayerCharacter* pc)
 	{
 		if (g_crit.active) return true;
-		const bool dbg = static_cast<bool>(Cfg().debug);
+		const bool dbg = true;  // 진단용 빌드
 		auto* weapon = MeleeWeapon(pc);
 		auto* lists = RE::ProcessLists::GetSingleton();
 		if (!Usable(pc) || pc->IsAttacking() || pc->IsBlocking() || !pc->AsActorState()->IsWeaponDrawn() || !weapon || !lists) {
@@ -297,6 +321,7 @@ namespace {
 		if (blocking && !g_wasBlocking) {
 			g_windowOpen = g_whiff <= 0;
 			g_blockTime = 0;
+			SKSE::log::info("[diag] block start (window={})", g_windowOpen);
 		} else if (!blocking && g_wasBlocking && g_windowOpen) {
 			g_whiff = Cfg().parryCooldown.value;
 			g_windowOpen = false;
@@ -317,6 +342,7 @@ namespace {
 				a->NotifyAnimationGraph("staggerStop");
 				a->NotifyAnimationGraph("BleedOutStart");
 				g.started = true;
+				ShowGroggy(a.get(), g.left);
 				g.pos = a->GetPosition();
 				g.heading = a->data.angle.z;
 				return false;
@@ -371,6 +397,8 @@ namespace {
 				g_refund += amount;
 				return;
 			}
+			SKSE::log::info("[diag] player hit: dmg={:.1f} blocking={} window={} blockTime={:.2f} attackerAttacking={} melee={}",
+				amount, pc->IsBlocking(), g_windowOpen, g_blockTime, attacker->IsAttacking(), MeleeWeapon(attacker) != nullptr);
 			if (!Cfg().parryOn || !g_windowOpen || !pc->IsBlocking() || g_blockTime > Cfg().parryWindow.value) return;
 			if (!attacker->IsAttacking() || !MeleeWeapon(attacker)) return;
 			const auto a = XY(attacker->GetPosition()), p = XY(pc->GetPosition());
@@ -415,6 +443,11 @@ namespace {
 		static void thunk(RE::PlayerCharacter* self, float dt)
 		{
 			original(self, dt);
+			static bool first = true;
+			if (first) {
+				first = false;
+				SKSE::log::info("[diag] player update hook OK");
+			}
 			std::scoped_lock l(g_lock);
 			Update(self, dt);
 		}
@@ -447,6 +480,8 @@ namespace {
 		{
 			auto* pc = RE::PlayerCharacter::GetSingleton();
 			auto* events = RE::UserEvents::GetSingleton();
+			if (event && event->IsDown())
+				SKSE::log::info("[diag] button '{}'", event->QUserEvent().c_str());
 			if (pc && events && event && event->QUserEvent() == events->rightAttack) {
 				std::scoped_lock l(g_lock);
 				if (event->IsDown()) g_swallowAttack = TryCritical(pc);
