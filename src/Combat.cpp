@@ -22,14 +22,20 @@ namespace {
 	struct Timed { RE::ActorHandle actor; float left; };
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; };
 
+	// 날려진 NPC: 일어난 뒤까지 KillActor 차단 + 임시 essential
+	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false, getUpSent = false; };
+	std::vector<Recover> g_recover;
+
 	std::recursive_mutex g_lock;
 	Critical g_crit;
 	std::vector<Groggy> g_groggy;
 	std::vector<Timed> g_cooldown;
 	float g_blockTime = 0, g_whiff = 0;
+	float g_retry = 0;  // 앞잡 킬무브 재시도
+	bool g_retried = false;
 	bool g_wasBlocking = false, g_windowOpen = false;
 	bool g_attackPressed = false;
-	float g_lastHealth = 0, g_victimHealth = 0, g_critHealth = 0;
+	float g_lastHealth = 0, g_critHealth = 0;
 	RE::ActorHandle g_parried;
 
 	Settings& Cfg() { return Settings::Get(); }
@@ -97,7 +103,6 @@ namespace {
 	RE::TESIdleForm* PairedIdle(RE::PlayerCharacter* pc, RE::Actor* target, RE::TESObjectWEAP* w, Kind kind)
 	{
 		const int m = static_cast<int>(Cfg().motion.value + 0.5f);
-		if (m >= 2) return nullptr;
 		if (!target->HasKeywordString("ActorTypeNPC") || !pc->HasKeywordString("ActorTypeNPC")) return nullptr;
 		// 한손검/단검 백스탭은 지정 모션 고정
 		if (kind == Kind::kBackstab && (w->IsOneHandedSword() || w->IsOneHandedDagger())) {
@@ -105,7 +110,7 @@ namespace {
 			if (idle) return idle;
 		}
 		const int cat = Category(w);
-		const auto& pool = g_pool[cat];
+		const auto& pool = g_pool[cat].empty() && cat == 2 ? g_pool[1] : g_pool[cat];
 		if (pool.empty()) return nullptr;
 		const float cfg = cat == 1 ? Cfg().idle2HM.value.load() : cat == 2 ? Cfg().idle2HW.value.load() : Cfg().idle1H.value.load();
 		int index = static_cast<int>(std::lround(cfg));
@@ -145,7 +150,7 @@ namespace {
 		const float total = std::fabs(hit.totalDamage) * diff * mult;
 		victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -total);
 		Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
-		if (Cfg().debug) SKSE::log::info("paired stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
+		SKSE::log::info("[diag] stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
 
 	// ESP 없이 바닐라 영혼 포획(보라색) 셰이더를 빌려 쓴다
@@ -172,23 +177,38 @@ namespace {
 			SKSE::log::warn("parry shader not found");
 	}
 
+	void EndRecover(const Recover& r)
+	{
+		auto a = r.actor.get();
+		if (a && r.madeEssential) a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
+	}
+
+	void UpdateRecover(float dt)
+	{
+		std::erase_if(g_recover, [&](Recover& r) {
+			auto a = r.actor.get();
+			if (!a || a->IsDead() || !a->Is3DLoaded()) { EndRecover(r); return true; }
+			r.time += dt;
+			if (a->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) {
+				r.stood = 0;
+				if (!r.getUpSent && r.time >= Cfg().getUpDelay.value) {
+					a->NotifyAnimationGraph("GetUpBegin");
+					r.getUpSent = true;
+				}
+			} else if (r.time > 0.5f) {
+				// 남아 있는 페어 모션 상태를 초기화
+				if (r.stood == 0) a->NotifyAnimationGraph("IdleForceDefaultState");
+				r.stood += dt;
+			}
+			if (r.stood < 3.0f && r.time < 20.0f) return false;
+			EndRecover(r);
+			return true;
+		});
+	}
+
 	void EndGroggyAnim(RE::Actor* a)
 	{
 		if (a && !a->IsDead()) a->NotifyAnimationGraph("BleedOutStop");
-	}
-
-	// 전방 공격 모션 시작. attackData 를 지정해야 엔진이 히트 판정/데미지를 계산한다
-	bool PlayStrike(RE::PlayerCharacter* pc)
-	{
-		const RE::BSFixedString event("attackPowerStartInPlace");
-		auto* race = pc->GetRace();
-		auto* process = pc->GetActorRuntimeData().currentProcess;
-		if (!race || !race->attackDataMap || !process || !process->high) return false;
-		auto& map = race->attackDataMap->attackDataMap;
-		const auto it = map.find(event);
-		if (it == map.end()) return false;
-		process->high->attackData = it->second;
-		return pc->NotifyAnimationGraph(event);
 	}
 
 	// 대상을 고르고 처리를 시작. false 면 평소 공격이 나간다
@@ -212,7 +232,7 @@ namespace {
 
 		for (auto& handle : lists->highActorHandles) {
 			auto actor = handle.get();
-			if (!actor || actor.get() == pc || !Usable(actor.get()) || !Humanoid(actor.get())) continue;
+			if (!actor || actor.get() == pc || !Usable(actor.get()) || !actor->HasKeywordString("ActorTypeNPC")) continue;
 			const auto pos = actor->GetPosition();
 			const float d = core::Distance(XY(pcPos), XY(pos));
 			if (dbg && d < 300.0f)
@@ -242,7 +262,6 @@ namespace {
 		if (!target) return false;
 
 		if (pc->IsAttacking()) pc->NotifyAnimationGraph("attackStop");
-		g_victimHealth = Health(target.get());
 		g_critHealth = Health(pc);
 
 		const auto victimPos = target->GetPosition();
@@ -252,49 +271,55 @@ namespace {
 		const auto oldPos = pcPos;
 		const float oldHeading = pc->data.angle.z;
 		const RE::NiPoint3 newPos{ p.pos.x, p.pos.y, pcPos.z };
-		Place(pc, newPos, p.heading);
 		auto* idle = PairedIdle(pc, target.get(), weapon, kind);
-		if (idle) {
-			if (kind == Kind::kRiposte) EndGroggyAnim(target.get());
-			// 정면 모션이면 서로 마주보게 돌려 시작 시 튀는 것을 줄인다
-			const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
-			                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
-			const float toAttacker = std::atan2(newPos.x - victimPos.x, newPos.y - victimPos.y);
-			target->data.angle.z = backMotion ? toAttacker + core::kPi : toAttacker;
+		auto* process = pc->GetActorRuntimeData().currentProcess;
+		if (!idle || !process) {
+			SKSE::log::warn("no killmove for this weapon/target");
+			return false;
 		}
-		bool paired = false;
+		Place(pc, newPos, p.heading);
+		// 정면 모션이면 서로 마주보게 돌려 시작 시 튀는 것을 줄인다
+		const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
+		                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
+		const float toAttacker = std::atan2(newPos.x - victimPos.x, newPos.y - victimPos.y);
+		target->data.angle.z = backMotion ? toAttacker + core::kPi : toAttacker;
+
 		bool madeEssential = false;
-		if (idle) {
-			auto& flags = target->GetActorRuntimeData().boolFlags;
-			if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
-				flags.set(RE::Actor::BOOL_FLAGS::kEssential);
-				madeEssential = true;
-			}
-			auto* process = pc->GetActorRuntimeData().currentProcess;
-			paired = process && process->SetupSpecialIdle(pc, RE::DEFAULT_OBJECT::kActionIdle, idle, false, false, target.get());
-			if (!paired) {
-				if (madeEssential) flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
-				madeEssential = false;
-				SKSE::log::warn("paired idle rejected, using power attack");
-			}
+		auto& flags = target->GetActorRuntimeData().boolFlags;
+		if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
+			flags.set(RE::Actor::BOOL_FLAGS::kEssential);
+			madeEssential = true;
 		}
-		if (!paired && !PlayStrike(pc)) {
+		auto play = [&]() { return process->SetupSpecialIdle(pc, RE::DEFAULT_OBJECT::kActionIdle, idle, false, false, target.get()); };
+		bool started = play();
+		if (!started && kind == Kind::kRiposte) {
+			EndGroggyAnim(target.get());
+			started = play();
+		}
+		if (!started) {
+			if (madeEssential) flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
 			Place(pc, oldPos, oldHeading);
-			SKSE::log::warn("strike animation rejected");
+			target->data.angle.z = heading;
+			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
+			if (kind == Kind::kRiposte) {
+				// 무릎 꿇기에서 빠져나올 시간을 두고 한 번 더
+				if (!g_retried) {
+					g_retried = true;
+					g_retry = 0.35f;
+					return true;
+				}
+				target->NotifyAnimationGraph("BleedOutStart");
+			}
 			return false;
 		}
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
-		g_crit.paired = paired;
+		g_crit.paired = true;
 		const int cat = Category(weapon);
 		g_crit.stabAt = cat == 1 ? Cfg().stabTime2HM.value.load() : cat == 2 ? Cfg().stabTime2HW.value.load() : Cfg().stabTime.value.load();
 		g_crit.madeEssential = madeEssential;
 		// 처리 중에는 그로기 타이머에서 제외
 		std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == g_crit.victim; });
-		if (kind == Kind::kBackstab && !paired) {
-			target->NotifyAnimationGraph("attackStop");
-			target->NotifyAnimationGraph("staggerStart");
-		}
 		return true;
 	}
 
@@ -303,12 +328,19 @@ namespace {
 		if (g_crit.victimReleased) return;
 		g_crit.victimReleased = true;
 		RestoreMortality(victim);
-		if (g_crit.kind == Kind::kRiposte && !g_crit.paired) EndGroggyAnim(victim);
 		if (!victim || victim->IsDead()) return;
 		auto* process = pc->GetActorRuntimeData().currentProcess;
-		const float force = g_crit.paired ? Cfg().launchForce.value.load() : Cfg().knockForce.value.load();
+		const float force = Cfg().launchForce.value;
 		if (g_crit.hitTime >= 0 && process && force > 0) {
-			if (g_crit.paired) victim->NotifyAnimationGraph("PairEnd");
+			victim->NotifyAnimationGraph("PairEnd");
+			victim->NotifyAnimationGraph("IdleForceDefaultState");
+			Recover r{ g_crit.victim };
+			auto& flags = victim->GetActorRuntimeData().boolFlags;
+			if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
+				flags.set(RE::Actor::BOOL_FLAGS::kEssential);
+				r.madeEssential = true;
+			}
+			g_recover.push_back(r);
 			process->KnockExplosion(victim, pc->GetPosition(), force);
 		}
 		g_cooldown.push_back({ g_crit.victim, Cfg().cooldown.value });
@@ -359,33 +391,21 @@ namespace {
 			return false;
 		});
 
+		UpdateRecover(dt);
+
+		if (g_retry > 0 && (g_retry -= dt) <= 0) TryCritical(pc);
+
 		if (!g_crit.active) return;
 		g_crit.time += dt;
 		auto victim = g_crit.victim.get();
 		const bool lost = !victim || !victim->Is3DLoaded() || pc->IsDead() || pc->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal;
-		if (g_crit.paired) {
-			// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
-			if (!lost && g_crit.hitTime < 0 && g_crit.time >= g_crit.stabAt) Stab(pc, victim.get());
-			const float end = g_crit.stabAt + Cfg().launchDelay.value;
-			if (lost || g_crit.time >= end) {
-				FinishVictim(pc, victim.get());
-				g_crit = {};
-			}
-			return;
-		}
-		const bool done = g_crit.time >= Cfg().lockSeconds.value;
-
-		if (!lost && !g_crit.victimReleased && g_crit.hitTime >= 0 && g_crit.time - g_crit.hitTime >= Cfg().knockDelay.value)
+		// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
+		if (!lost && g_crit.hitTime < 0 && g_crit.time >= g_crit.stabAt) Stab(pc, victim.get());
+		const float end = g_crit.stabAt + Cfg().launchDelay.value;
+		if (lost || g_crit.time >= end) {
 			FinishVictim(pc, victim.get());
-
-		if (lost || done) {
-			FinishVictim(pc, victim.get());
-			if (Cfg().debug && g_crit.hitTime < 0) SKSE::log::info("critical ended without a hit");
 			g_crit = {};
-			return;
 		}
-		Place(pc, g_crit.attackerPos, g_crit.attackerHeading);
-		if (!g_crit.victimReleased && !victim->IsDead()) Place(victim.get(), g_crit.victimPos, g_crit.victimHeading);
 	}
 
 	void OnHit(RE::Actor* victim, RE::Actor* attacker, bool blocked)
@@ -398,10 +418,7 @@ namespace {
 			if (!Cfg().parryOn || !blocked || !g_windowOpen || g_blockTime > Cfg().parryWindow.value || !MeleeWeapon(attacker)) return;
 			g_windowOpen = false;  // 방어 1회당 패링 1회
 			if (Humanoid(attacker) && Usable(attacker)) g_parried = attacker->GetHandle();
-			return;
 		}
-		if (attacker == pc && g_crit.active && !g_crit.paired && g_crit.hitTime < 0 && victim->GetHandle() == g_crit.victim)
-			g_crit.hitTime = g_crit.time;  // 배율은 다음 Update 에서 적용
 	}
 
 	// 패링 성공 처리, 강공격 추가 데미지, 처리 중 무적
@@ -421,17 +438,6 @@ namespace {
 		if (g_crit.active && Cfg().invulnerable && !pc->IsDead() && health < g_critHealth)
 			values->RestoreActorValue(RE::ActorValue::kHealth, g_critHealth - health);
 		g_lastHealth = Health(pc);
-
-		if (g_crit.active && !g_crit.paired && g_crit.hitTime >= 0 && g_victimHealth > 0) {
-			auto victim = g_crit.victim.get();
-			if (!victim) return;
-			const float dealt = std::max(0.0f, g_victimHealth - Health(victim.get()));
-			if (dealt <= 0) return;
-			const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
-			victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -core::ExtraDamage(dealt, mult));
-			g_victimHealth = 0;  // 한 번만
-			Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
-		}
 	}
 
 	struct HitSink : RE::BSTEventSink<RE::TESHitEvent> {
@@ -478,7 +484,10 @@ namespace {
 			}
 			std::scoped_lock l(g_lock);
 			ApplyPending(self);
-			if (std::exchange(g_attackPressed, false) && dt > 0) TryCritical(self);
+			if (std::exchange(g_attackPressed, false) && dt > 0 && g_retry <= 0) {
+				g_retried = false;
+				TryCritical(self);
+			}
 			Update(self, dt);
 		}
 		static inline REL::Relocation<decltype(thunk)> original;
@@ -492,9 +501,10 @@ namespace {
 		{
 			if (event && event->holder) {
 				std::scoped_lock l(g_lock);
-				if (g_crit.active && g_crit.paired && Lower(event->tag.c_str()) == "killactor") {
+				const bool recovering = std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor.get().get() == event->holder; });
+				if ((recovering || (g_crit.active && g_crit.paired)) && Lower(event->tag.c_str()) == "killactor") {
 					auto victim = g_crit.victim.get();
-					if (event->holder == victim.get() || event->holder == RE::PlayerCharacter::GetSingleton()) {
+					if (recovering || event->holder == victim.get() || event->holder == RE::PlayerCharacter::GetSingleton()) {
 						if (Cfg().debug) SKSE::log::info("blocked KillActor");
 						return RE::BSEventNotifyControl::kContinue;
 					}
@@ -519,6 +529,7 @@ namespace {
 			if (!form || !form->Is(RE::FormType::Idle)) continue;
 			const auto name = Lower(form->GetFormEditorID());
 			if (!name.starts_with("pa_") || name.find("kill") == std::string::npos) continue;
+			SKSE::log::info("killmove idle {}", form->GetFormEditorID());
 			auto* idle = form->As<RE::TESIdleForm>();
 			if (name.starts_with("pa_1hm") && name.find("sneak") != std::string::npos && name.find("back") != std::string::npos) g_sneakIdle = idle;
 			// 다른 골격, 참수, 은신, 블리드아웃 전용 모션은 제외
@@ -558,11 +569,12 @@ void Reset()
 {
 	std::scoped_lock l(g_lock);
 	g_crit = {};
+	g_recover.clear();
 	g_groggy.clear();
 	g_cooldown.clear();
-	g_blockTime = g_whiff = 0;
+	g_blockTime = g_whiff = g_retry = 0;
 	g_wasBlocking = g_windowOpen = g_attackPressed = false;
-	g_lastHealth = g_victimHealth = g_critHealth = 0;
+	g_lastHealth = g_critHealth = 0;
 	g_parried = {};
 }
 
@@ -572,6 +584,8 @@ void ReleaseAll()
 	for (auto& g : g_groggy)
 		if (g.started) EndGroggyAnim(g.actor.get().get());
 	g_groggy.clear();
+	for (auto& r : g_recover) EndRecover(r);
+	g_recover.clear();
 	RestoreMortality(g_crit.victim.get().get());
 	if (g_crit.active && g_crit.kind == Kind::kRiposte && !g_crit.victimReleased) EndGroggyAnim(g_crit.victim.get().get());
 	g_crit = {};

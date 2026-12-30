@@ -15,20 +15,22 @@ namespace {
 		s.ForEachFloat([](Settings::Float& v) {
 			float f = v.value;
 			// Ctrl+클릭 직접 입력도 범위 안으로 제한
-			if (ImGuiMCP::SliderFloat(v.label, &f, v.min, v.max, "%.2f")) v.value = std::clamp(f, v.min, v.max);
+			const bool integer = v.key[0] == 'i';
+			if (ImGuiMCP::SliderFloat(v.label, &f, v.min, v.max, integer ? "%.0f" : "%.2f"))
+				v.value = std::clamp(integer ? std::round(f) : f, v.min, v.max);
 		});
-		if (ImGuiMCP::Button("Save to INI") && !s.Save()) SKSE::log::error("INI save failed");
+		if (ImGuiMCP::Button("INI에 저장") && !s.Save()) SKSE::log::error("INI save failed");
 		ImGuiMCP::SameLine();
-		if (ImGuiMCP::Button("Reload INI")) s.Load();
+		if (ImGuiMCP::Button("INI 다시 읽기")) s.Load();
 		ImGuiMCP::SameLine();
-		if (ImGuiMCP::Button("Defaults")) s.Reset();
+		if (ImGuiMCP::Button("기본값")) s.Reset();
 	}
 }
 
 void Register()
 {
 	if (!SKSEMenuFramework::IsInstalled()) return;
-	SKSEMenuFramework::SetSection("Backstab & Riposte");
-	SKSEMenuFramework::AddSectionItem("Settings", Render);
+	SKSEMenuFramework::SetSection("백스탭 & 앞잡");
+	SKSEMenuFramework::AddSectionItem("설정", Render);
 }
 }
