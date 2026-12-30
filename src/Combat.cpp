@@ -23,7 +23,7 @@ namespace {
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; };
 
 	// 날려진 NPC: 일어난 뒤까지 KillActor 차단 + 임시 essential
-	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false, getUpSent = false; };
+	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; };
 	std::vector<Recover> g_recover;
 
 	std::recursive_mutex g_lock;
@@ -58,6 +58,32 @@ namespace {
 		using Fn = void (*)(RE::ActorValueOwner*, std::uint32_t, RE::ActorValue, float);
 		constexpr std::uint32_t kDamageModifier = 2;
 		reinterpret_cast<Fn>(vtbl[0x06])(owner, kDamageModifier, RE::ActorValue::kHealth, delta);
+	}
+
+	// "킬무브 중" 표시가 남으면 NPC 가 공격하지 않고 다음 페어 모션도 거부된다
+	void ClearKillMove(RE::Actor* a)
+	{
+		if (a) a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kIsInKillMove);
+	}
+
+	bool g_ghost = false;
+	float g_ghostLeft = 0;
+
+	// 백스탭/앞잡 중 플레이어 무적 (피격 자체를 무시)
+	void SetPlayerGhost(bool on)
+	{
+		auto* pc = RE::PlayerCharacter::GetSingleton();
+		auto* base = pc ? pc->GetActorBase() : nullptr;
+		if (!base || on == g_ghost) return;
+		auto& flags = base->actorData.actorBaseFlags;
+		using Flag = RE::ACTOR_BASE_DATA::Flag;
+		if (on) {
+			if (flags.any(Flag::kIsGhost, Flag::kInvulnerable)) return;  // 다른 모드/콘솔이 켠 상태는 건드리지 않음
+			flags.set(Flag::kIsGhost, Flag::kInvulnerable);
+		} else {
+			flags.reset(Flag::kIsGhost, Flag::kInvulnerable);
+		}
+		g_ghost = on;
 	}
 
 	bool Usable(RE::Actor* a)
@@ -162,6 +188,10 @@ namespace {
 		const float before = Health(victim);
 		ChangeHealth(victim, -total);
 		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
+		if (Health(victim) <= 0.0f && !victim->IsDead() && !victim->IsEssential()) {
+			victim->KillImpl(pc, total, true, true);
+			SKSE::log::info("[diag] lethal: dead={}", victim->IsDead());
+		}
 		Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
 		SKSE::log::info("[diag] stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
@@ -202,15 +232,34 @@ namespace {
 			auto a = r.actor.get();
 			if (!a || a->IsDead() || !a->Is3DLoaded()) { EndRecover(r); return true; }
 			r.time += dt;
-			if (a->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) {
+			if (r.nextGetUp < 0) r.nextGetUp = Cfg().getUpDelay.value;
+			ClearKillMove(a.get());
+			const auto knock = a->AsActorState()->GetKnockState();
+			const bool rising = knock == RE::KNOCK_STATE_ENUM::kGetUp;
+			if (rising && !r.cut) {
+				// 일어나는 모션의 뒷부분을 잘라 바로 전투에 복귀
+				r.rising += dt;
+				const float cutAfter = Cfg().getUpCut.value;
+				if (cutAfter > 0 && r.rising >= cutAfter) {
+					a->NotifyAnimationGraph("GetUpExit");
+					a->NotifyAnimationGraph("IdleForceDefaultState");
+					a->AsActorState()->actorState1.knockState = RE::KNOCK_STATE_ENUM::kNormal;
+					r.cut = true;
+					SKSE::log::info("[diag] get-up cut after {:.2f}s", r.rising);
+				}
+			}
+			if (knock != RE::KNOCK_STATE_ENUM::kNormal) {
 				r.stood = 0;
-				if (!r.getUpSent && r.time >= Cfg().getUpDelay.value) {
+				if (!rising && r.time >= r.nextGetUp) {  // 일어나는 중에는 다시 요청하지 않음  // 일어설 때까지 반복 요청
 					a->NotifyAnimationGraph("GetUpBegin");
-					r.getUpSent = true;
+					r.nextGetUp = r.time + 0.25f;
 				}
 			} else if (r.time > 0.5f) {
 				// 남아 있는 페어 모션 상태를 초기화
-				if (r.stood == 0) a->NotifyAnimationGraph("IdleForceDefaultState");
+				if (r.stood == 0) {
+					a->NotifyAnimationGraph("IdleForceDefaultState");
+					a->EvaluatePackage(false, false);  // 전투 AI 재개
+				}
 				r.stood += dt;
 			}
 			if (r.stood < 3.0f && r.time < 20.0f) return false;
@@ -239,7 +288,7 @@ namespace {
 		if (dbg) SKSE::log::info("attack: searching target");
 
 		const auto pcPos = pc->GetPosition();
-		float best = Cfg().range.value;
+		float best = 100000.0f;
 		RE::NiPointer<RE::Actor> target;
 		Kind kind{};
 
@@ -252,13 +301,15 @@ namespace {
 				SKSE::log::info("  {}: dist={:.0f} dz={:.0f} inFrontOfMe={} behindTarget={} hostile={}", actor->GetName(), d, pos.z - pcPos.z,
 					core::InCone(XY(pcPos), pc->data.angle.z, XY(pos), 120.0f, false),
 					core::InCone(XY(pos), actor->data.angle.z, XY(pcPos), Cfg().behindCone.value, true), actor->IsHostileToActor(pc));
-			if (d >= best || std::fabs(pos.z - pcPos.z) > 48.0f) continue;
-			if (!core::InCone(XY(pcPos), pc->data.angle.z, XY(pos), 120.0f, false)) continue;
+			const bool groggy = Cfg().parryOn && std::ranges::any_of(g_groggy, [&](const Groggy& g) { return g.actor == handle; });
+			const float limit = groggy ? Cfg().riposteRange.value.load() : Cfg().range.value.load();
+			const float score = groggy ? d : d + 10000.0f;
+			if (d >= limit || score >= best || std::fabs(pos.z - pcPos.z) > (groggy ? 96.0f : 48.0f)) continue;
+			if (!core::InCone(XY(pcPos), pc->data.angle.z, XY(pos), groggy ? 200.0f : 120.0f, false)) continue;
 
-			const bool groggy = std::ranges::any_of(g_groggy, [&](const Groggy& g) { return g.started && g.actor == handle; });
 			const bool cooling = std::ranges::any_of(g_cooldown, [&](const Timed& t) { return t.actor == handle; });
 			Kind k;
-			if (groggy && Cfg().parryOn && core::InCone(XY(pos), actor->data.angle.z, XY(pcPos), Cfg().frontCone.value, false))
+			if (groggy && core::InCone(XY(pos), actor->data.angle.z, XY(pcPos), Cfg().frontCone.value, false))
 				k = Kind::kRiposte;
 			else if (!groggy && !cooling && Cfg().backstabOn && core::InCone(XY(pos), actor->data.angle.z, XY(pcPos), Cfg().behindCone.value, true) &&
 					 (!Cfg().hostileOnly || actor->IsHostileToActor(pc)))
@@ -268,7 +319,7 @@ namespace {
 
 			bool unused = false;
 			if (!pc->HasLineOfSight(actor.get(), unused)) continue;
-			best = d;
+			best = score;
 			target = actor;
 			kind = k;
 		}
@@ -304,10 +355,25 @@ namespace {
 			madeEssential = true;
 		}
 		auto play = [&]() { return process->SetupSpecialIdle(pc, RE::DEFAULT_OBJECT::kActionIdle, idle, false, false, target.get()); };
+		ClearKillMove(pc);
+		ClearKillMove(target.get());
+		target->NotifyAnimationGraph("IdleForceDefaultState");
 		bool started = play();
 		if (!started && kind == Kind::kRiposte) {
 			EndGroggyAnim(target.get());
 			started = play();
+		}
+		if (!started) {
+			SKSE::log::info("[diag] rejected state: pcKillMove={} targetKillMove={} pcAttacking={} pcSneak={} dz={:.0f}",
+				pc->IsInKillMove(), target->IsInKillMove(), pc->IsAttacking(), pc->IsSneaking(), victimPos.z - pcPos.z);
+			pc->NotifyAnimationGraph("attackStop");
+			auto* first = idle;
+			for (auto* other : g_pool[Category(weapon)]) {
+				if (other == first) continue;
+				idle = other;
+				if ((started = play())) break;
+			}
+			if (!started) idle = first;
 		}
 		if (!started) {
 			if (madeEssential) flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
@@ -315,7 +381,7 @@ namespace {
 			target->data.angle.z = heading;
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
 			// 일반 공격/기상 동작에서 빠져나올 시간을 두고 다시 시도
-			if (g_retries < 2) {
+			if (g_retries < 5) {
 				++g_retries;
 				g_retry = 0.3f;
 				return true;
@@ -326,6 +392,8 @@ namespace {
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = true;
+		if (Cfg().invulnerable) SetPlayerGhost(true);
+		g_ghostLeft = 0;
 		const int cat = Category(weapon);
 		g_crit.stabAt = cat == 1 ? Cfg().stabTime2HM.value.load() : cat == 2 ? Cfg().stabTime2HW.value.load() : Cfg().stabTime.value.load();
 		g_crit.madeEssential = madeEssential;
@@ -340,17 +408,13 @@ namespace {
 		g_crit.victimReleased = true;
 		RestoreMortality(victim);
 		if (!victim || victim->IsDead()) return;
+		SKSE::log::info("[diag] health at finish {:.1f}", Health(victim));
 		auto* process = pc->GetActorRuntimeData().currentProcess;
 		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
-		if (g_crit.hitTime >= 0 && process && force > 0) {
+		if (g_crit.hitTime >= 0 && process && force >= 0) {
 			victim->NotifyAnimationGraph("PairEnd");
 			victim->NotifyAnimationGraph("IdleForceDefaultState");
 			Recover r{ g_crit.victim };
-			auto& flags = victim->GetActorRuntimeData().boolFlags;
-			if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
-				flags.set(RE::Actor::BOOL_FLAGS::kEssential);
-				r.madeEssential = true;
-			}
 			g_recover.push_back(r);
 			process->KnockExplosion(victim, pc->GetPosition(), force);
 		}
@@ -404,6 +468,11 @@ namespace {
 
 		UpdateRecover(dt);
 
+		if (g_ghost && !g_crit.active && (g_ghostLeft -= dt) <= 0) {
+			SetPlayerGhost(false);
+			ClearKillMove(pc);
+		}
+
 		if (g_retry > 0 && (g_retry -= dt) <= 0) TryCritical(pc);
 
 		if (!g_crit.active) return;
@@ -415,6 +484,9 @@ namespace {
 		const float end = g_crit.stabAt + Cfg().launchDelay.value;
 		if (lost || g_crit.time >= end) {
 			FinishVictim(pc, victim.get());
+			ClearKillMove(pc);
+			ClearKillMove(victim.get());
+			g_ghostLeft = Cfg().ghostExtra.value;  // 플레이어 모션이 끝날 때까지 유지
 			g_crit = {};
 		}
 	}
@@ -465,6 +537,45 @@ namespace {
 		}
 	};
 
+	bool g_controlsSeen = false;
+	bool g_swallow = false;
+
+	struct ControlsHook {
+		static RE::BSEventNotifyControl thunk(RE::BSTEventSink<RE::InputEvent*>* sink, RE::InputEvent* const* list,
+			RE::BSTEventSource<RE::InputEvent*>* source)
+		{
+			auto* pc = RE::PlayerCharacter::GetSingleton();
+			auto* ui = RE::UI::GetSingleton();
+			auto* events = RE::UserEvents::GetSingleton();
+			if (list && pc && ui && events && !ui->GameIsPaused()) {
+				std::scoped_lock l(g_lock);
+				if (!g_controlsSeen) {
+					g_controlsSeen = true;
+					SKSE::log::info("[diag] controls hook OK");
+				}
+				for (auto* e = *list; e; e = e->next) {
+					auto* button = e->AsButtonEvent();
+					if (!button || button->QUserEvent() != events->rightAttack) continue;
+					if (button->IsDown()) {
+						SKSE::log::info("[diag] attack button");
+						if (g_retry > 0) {
+							g_swallow = true;
+						} else {
+							g_retries = 0;
+							g_swallow = TryCritical(pc);
+						}
+					}
+					if (g_swallow || g_crit.active || g_retry > 0) {
+						if (button->IsUp()) g_swallow = false;
+						button->userEvent = "";  // 게임이 약/강공격으로 처리하지 않게
+					}
+				}
+			}
+			return original(sink, list, source);
+		}
+		static inline REL::Relocation<decltype(thunk)> original;
+	};
+
 	struct InputSink : RE::BSTEventSink<RE::InputEvent*> {
 		RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* list, RE::BSTEventSource<RE::InputEvent*>*) override
 		{
@@ -473,7 +584,7 @@ namespace {
 			if (!list || !events || !ui || ui->GameIsPaused()) return RE::BSEventNotifyControl::kContinue;
 			for (auto* e = *list; e; e = e->next) {
 				auto* button = e->AsButtonEvent();
-				if (button && button->IsDown() && button->QUserEvent() == events->rightAttack) {
+				if (!g_controlsSeen && button && button->IsDown() && button->QUserEvent() == events->rightAttack) {
 					std::scoped_lock l(g_lock);
 					SKSE::log::info("[diag] attack button");
 					g_attackPressed = true;
@@ -564,6 +675,8 @@ void InstallHooks()
 {
 	REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
 	UpdateHook::original = player.write_vfunc(0xAD, UpdateHook::thunk);
+	REL::Relocation<std::uintptr_t> controls{ RE::VTABLE_PlayerControls[0] };
+	ControlsHook::original = controls.write_vfunc(0x1, ControlsHook::thunk);
 	static HitSink hitSink;
 	static InputSink inputSink;
 	if (auto* holder = RE::ScriptEventSourceHolder::GetSingleton()) holder->AddEventSink<RE::TESHitEvent>(&hitSink);
@@ -583,6 +696,8 @@ void Reset()
 	g_groggy.clear();
 	g_cooldown.clear();
 	g_blockTime = g_whiff = g_retry = 0;
+	SetPlayerGhost(false);
+	g_swallow = false;
 	g_wasBlocking = g_windowOpen = g_attackPressed = false;
 	g_lastHealth = g_critHealth = 0;
 	g_parried = {};
@@ -594,6 +709,7 @@ void ReleaseAll()
 	for (auto& g : g_groggy)
 		if (g.started) EndGroggyAnim(g.actor.get().get());
 	g_groggy.clear();
+	SetPlayerGhost(false);
 	for (auto& r : g_recover) EndRecover(r);
 	g_recover.clear();
 	RestoreMortality(g_crit.victim.get().get());
