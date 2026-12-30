@@ -1,0 +1,230 @@
+#include "PCH.h"
+#include "Effects.h"
+#include "Settings.h"
+
+// 모든 함수는 게임 스레드에서 호출된다
+namespace fx {
+namespace {
+	using Clock = std::chrono::steady_clock;
+
+	std::string g_spark;                              // 스파크 nif 경로
+	std::vector<RE::TESImageSpaceModifier*> g_blurs;  // 라디얼 블러 트랙이 있는 IMAD
+	RE::TESGlobal* g_killChance = nullptr;
+	float g_killOriginal = -1;
+	bool g_slowed = false;
+	Clock::time_point g_slowEnd{}, g_lastHit{};
+	RE::TESImageSpaceModifier* g_activeBlur = nullptr;
+	Clock::time_point g_blurEnd{};
+
+	Settings& Cfg() { return Settings::Get(); }
+
+	Clock::duration Seconds(float s) { return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(s)); }
+
+	std::string Lower(const char* s)
+	{
+		std::string out = s ? s : "";
+		for (auto& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		return out;
+	}
+
+	float TimeTarget()
+	{
+		static REL::Relocation<float*> value{ RELOCATION_ID(511883, 388443) };
+		return *value;
+	}
+
+	void SetTime(float mult)
+	{
+		if (auto* timer = RE::BSTimer::GetSingleton()) timer->SetGlobalTimeMultiplier(mult, true);
+	}
+
+	void HitStop(float seconds)
+	{
+		if (seconds <= 0) return;
+		// 슬로우 타임 등 다른 효과가 걸려 있으면 건드리지 않는다
+		if (!g_slowed && std::fabs(TimeTarget() - 1.0f) > 0.01f) return;
+		g_slowed = true;
+		g_slowEnd = Clock::now() + Seconds(seconds);
+		SetTime(0.05f);
+	}
+
+	void CameraShake(const RE::NiPoint3& pos, float strength, float seconds)
+	{
+		if (strength <= 0 || seconds <= 0) return;
+		using func_t = void (*)(float, const RE::NiPoint3&, float);
+		static REL::Relocation<func_t> func{ RELOCATION_ID(32275, 33012) };
+		func(strength, pos, seconds);
+	}
+
+	// 컨트롤러 진동: Papyrus Game.ShakeController
+	void Rumble(float strength, float seconds)
+	{
+		auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+		if (!vm || strength <= 0) return;
+		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback;
+		auto* args = RE::MakeFunctionArguments(static_cast<float>(strength), static_cast<float>(strength), static_cast<float>(seconds));
+		vm->DispatchStaticCall("Game", "ShakeController", args, callback);
+	}
+
+	void Blur(RE::Actor* target, float strength)
+	{
+		if (strength <= 0 || g_blurs.empty()) return;
+		int index = static_cast<int>(std::lround(Cfg().blurIndex.value.load()));
+		index = std::clamp(index, 0, static_cast<int>(g_blurs.size()) - 1);
+		auto* imod = g_blurs[index];
+		auto* node = target ? target->Get3D() : nullptr;
+		imod->data.useTargetForRadialBlur = node != nullptr;  // 적을 중심으로 흐려지게
+		if (g_activeBlur) RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
+		RE::ImageSpaceModifierInstanceForm::Trigger(imod, strength, node);
+		g_activeBlur = imod;
+		g_blurEnd = Clock::now() + Seconds(Cfg().blurSeconds.value);
+	}
+
+	void Sound(const char* editorID, float volume)
+	{
+		if (volume <= 0) return;
+		using get_t = void* (*)();
+		using build_t = void (*)(void*, RE::BSSoundHandle&, const char*, std::uint32_t);
+		static REL::Relocation<get_t> get{ RELOCATION_ID(66391, 67652) };
+		static REL::Relocation<build_t> build{ RELOCATION_ID(66403, 67665) };
+		auto* manager = get();
+		if (!manager) return;
+		RE::BSSoundHandle handle;
+		build(manager, handle, editorID, 0x1A);
+		handle.SetVolume(volume);
+		handle.Play();
+	}
+
+	// 0 단검, 1 한손검, 2 도끼/둔기, 3 양손검, 4 양손도끼/해머, 5 맨손, 6 활
+	int WeaponClass(RE::PlayerCharacter* pc)
+	{
+		auto* obj = pc->GetEquippedObject(false);
+		auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+		if (!w || w->IsHandToHandMelee()) return 5;
+		if (w->IsBow() || w->IsCrossbow()) return 6;
+		if (w->IsOneHandedDagger()) return 0;
+		if (w->IsOneHandedSword()) return 1;
+		if (w->IsTwoHandedSword()) return 3;
+		if (w->IsTwoHandedAxe()) return 4;
+		return 2;
+	}
+}
+
+void Init()
+{
+	g_killChance = RE::TESForm::LookupByEditorID<RE::TESGlobal>("KillMoveRandom");
+	g_blurs.clear();
+	g_spark.clear();
+	const auto& [map, lock] = RE::TESForm::GetAllForms();
+	RE::BSReadLockGuard guard{ lock };
+	if (!map) return;
+	for (auto& [id, form] : *map) {
+		if (!form) continue;
+		if (form->Is(RE::FormType::Impact)) {
+			auto* impact = form->As<RE::BGSImpactData>();
+			const char* model = impact ? impact->GetModel() : nullptr;
+			const auto name = Lower(model);
+			if (name.find("spark") != std::string::npos && (g_spark.empty() || name.find("metal") != std::string::npos)) g_spark = model;
+		} else if (form->Is(RE::FormType::ImageAdapter)) {
+			auto* imod = form->As<RE::TESImageSpaceModifier>();
+			if (imod && imod->data.radialBlurStrength >= 2 && imod->data.duration > 0.05f && imod->data.duration <= 2.0f) g_blurs.push_back(imod);
+		}
+	}
+	// 트랙 키가 많은 것부터 (실제 블러를 쓰는 효과일 가능성이 높음)
+	std::ranges::sort(g_blurs, [](auto* a, auto* b) {
+		return a->data.radialBlurStrength != b->data.radialBlurStrength ? a->data.radialBlurStrength > b->data.radialBlurStrength :
+		                                                                  a->GetFormID() < b->GetFormID();
+	});
+	for (std::size_t n = 0; n < g_blurs.size() && n < 40; ++n)
+		SKSE::log::info("blur #{} {:08X} keys={} duration={:.2f}", n, g_blurs[n]->GetFormID(), g_blurs[n]->data.radialBlurStrength,
+			g_blurs[n]->data.duration);
+	SKSE::log::info("spark model: '{}', killmove global: {}", g_spark, g_killChance != nullptr);
+}
+
+void Update(RE::PlayerCharacter* pc)
+{
+	const auto now = Clock::now();
+	if (g_slowed && now >= g_slowEnd) {
+		g_slowed = false;
+		SetTime(1.0f);
+	}
+	if (g_activeBlur && now >= g_blurEnd) {
+		RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
+		g_activeBlur = nullptr;
+	}
+	if (std::exchange(Settings::Get().testBlur, false)) Blur(nullptr, Cfg().blurStrength.value);
+
+	// 바닐라 킬무브 확률: 엔진 전역값이 하나뿐이라, 누가 공격 중인지에 따라 바꿔 넣는다
+	if (!g_killChance) return;
+	const float player = Cfg().killChancePlayer.value, npc = Cfg().killChanceNPC.value;
+	if (player < 0 && npc < 0) {
+		if (g_killOriginal >= 0) {
+			g_killChance->value = g_killOriginal;
+			g_killOriginal = -1;
+		}
+		return;
+	}
+	if (g_killOriginal < 0) g_killOriginal = g_killChance->value;
+	bool npcAttacking = false;
+	if (!pc->IsAttacking()) {
+		if (auto* lists = RE::ProcessLists::GetSingleton()) {
+			for (auto& handle : lists->highActorHandles) {
+				auto a = handle.get();
+				if (a && a.get() != pc && a->IsAttacking() && a->IsHostileToActor(pc) && a->GetPosition().GetDistance(pc->GetPosition()) < 300.0f) {
+					npcAttacking = true;
+					break;
+				}
+			}
+		}
+	}
+	const float chance = npcAttacking ? npc : player;
+	g_killChance->value = chance < 0 ? g_killOriginal : chance;
+}
+
+void Reset()
+{
+	if (g_slowed) SetTime(1.0f);
+	g_slowed = false;
+	if (g_activeBlur) RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
+	g_activeBlur = nullptr;
+	if (g_killChance && g_killOriginal >= 0) g_killChance->value = g_killOriginal;
+	g_killOriginal = -1;
+}
+
+void OnPlayerHit(RE::PlayerCharacter* pc, RE::Actor* victim)
+{
+	if (!Cfg().hitEffects) return;
+	const auto now = Clock::now();
+	if (now - g_lastHit < Seconds(0.15f)) return;  // 한 타격에 이벤트가 여러 번 온다
+	g_lastHit = now;
+	auto& w = Cfg().weapon[WeaponClass(pc)];
+	const float seconds = Cfg().shakeSeconds.value;
+	HitStop(w[0].value);
+	CameraShake(pc->GetPosition(), w[1].value, seconds);
+	Rumble(w[2].value, seconds);
+	Blur(victim, w[3].value);
+}
+
+void Parry(RE::PlayerCharacter* pc, RE::Actor* attacker)
+{
+	if (!Cfg().parryEffect) return;
+	Sound("UISkillIncreaseSD", Cfg().parryVolume.value);
+	auto* cell = attacker->GetParentCell();
+	if (!cell || g_spark.empty()) return;
+	const auto a = attacker->GetPosition(), p = pc->GetPosition();
+	const int count = static_cast<int>(std::lround(Cfg().parryCount.value.load()));
+	for (int i = 0; i < count; ++i) {
+		const float spread = 8.0f * static_cast<float>(i % 3 - 1);
+		const RE::NiPoint3 pos{ (a.x + p.x) * 0.5f + spread, (a.y + p.y) * 0.5f - spread, p.z + 95.0f + 6.0f * static_cast<float>(i % 4) };
+		const RE::NiPoint3 rot{ 0.0f, 0.0f, 0.8f * static_cast<float>(i) };
+		RE::BSTempEffectParticle::Spawn(cell, 1.0f, g_spark.c_str(), rot, pos, Cfg().parrySize.value, 7, nullptr);
+	}
+}
+
+void Stab(RE::PlayerCharacter* pc, RE::Actor* victim)
+{
+	Blur(victim, Cfg().blurStrength.value);
+	CameraShake(pc->GetPosition(), Cfg().stabShake.value, Cfg().shakeSeconds.value);
+	Rumble(Cfg().stabShake.value, Cfg().shakeSeconds.value);
+}
+}

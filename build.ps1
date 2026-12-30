@@ -9,15 +9,9 @@ if (-not (Test-Path extern/CommonLibSSE-NG)) {
     git -C extern/CommonLibSSE-NG checkout 4ed481641; Check   # 2026-10-13, Address Library v5
     git -C extern/CommonLibSSE-NG submodule update --init --recursive; Check
 }
-if (-not (Test-Path extern/smf/SKSEMenuFramework.h)) {
-    if (-not (Test-Path extern/smf-example)) {
-        git clone --depth 1 https://github.com/QTR-Modding/SKSE-Menu-Framework-3-Example.git extern/smf-example; Check
-    }
-    $h = Get-ChildItem extern/smf-example -Recurse -Filter SKSEMenuFramework.h | Select-Object -First 1
-    if (-not $h) { throw "SKSEMenuFramework.h 를 Nexus(120352)에서 받아 extern/smf/ 에 넣으세요" }
-    New-Item -ItemType Directory -Force extern/smf | Out-Null
-    Copy-Item $h.FullName extern/smf/
-}
+New-Item -ItemType Directory -Force extern/smf | Out-Null
+Invoke-WebRequest -UseBasicParsing -OutFile extern/smf/SKSEMenuFramework.h `
+    https://raw.githubusercontent.com/QTR-Modding/SKSE-Menu-Framework-3/master/resources/SKSEMenuFramework.h
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
     "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
     -DVCPKG_TARGET_TRIPLET=x64-windows-static-md; Check

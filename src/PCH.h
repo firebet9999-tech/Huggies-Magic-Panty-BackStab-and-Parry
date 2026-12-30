@@ -3,6 +3,7 @@
 #include <SKSE/SKSE.h>
 
 #include <algorithm>
+#include <chrono>
 #include <charconv>
 #include <cmath>
 #include <filesystem>

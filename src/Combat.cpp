@@ -1,6 +1,7 @@
 #include "PCH.h"
 #include "Combat.h"
 #include "Core.h"
+#include "Effects.h"
 #include "Settings.h"
 
 namespace combat {
@@ -68,6 +69,7 @@ namespace {
 
 	bool g_ghost = false;
 	float g_ghostLeft = 0;
+	std::string g_motion;  // 마지막으로 재생한 모션
 
 	// 백스탭/앞잡 중 플레이어 무적 (피격 자체를 무시)
 	void SetPlayerGhost(bool on)
@@ -120,6 +122,23 @@ namespace {
 		a->SetPosition(pos, true);
 	}
 
+	RE::TESNPC* g_essentialBase = nullptr;
+	const char* kBlockedFile = "Data/SKSE/Plugins/HMPCombat_blocked.txt";
+
+	void SetBaseEssential(RE::Actor* a)
+	{
+		auto* base = a->GetActorBase();
+		if (!base || base->actorData.actorBaseFlags.all(RE::ACTOR_BASE_DATA::Flag::kEssential)) return;
+		base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kEssential);
+		g_essentialBase = base;
+	}
+
+	void ClearBaseEssential()
+	{
+		if (g_essentialBase) g_essentialBase->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kEssential);
+		g_essentialBase = nullptr;
+	}
+
 	RE::TESIdleForm* g_sneakIdle = nullptr;
 	RE::TESIdleForm* g_backIdle = nullptr;
 	// 0 = 한손, 1 = 양손검, 2 = 전투도끼/워해머
@@ -162,6 +181,7 @@ namespace {
 	// 페어 모션 중 엔진이 죽이려 해도 죽지 않게 임시로 essential 처리
 	void RestoreMortality(RE::Actor* victim)
 	{
+		ClearBaseEssential();
 		if (g_crit.madeEssential && victim)
 			victim->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
 		g_crit.madeEssential = false;
@@ -197,6 +217,7 @@ namespace {
 		const float total = base * diff * mult;
 		const bool lethal = total >= Health(victim);
 		if (lethal) RestoreMortality(victim);  // 진짜 치명타일 때만 죽을 수 있게
+		fx::Stab(pc, victim);
 		const float before = Health(victim);
 		ChangeHealth(victim, -total);
 		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
@@ -204,7 +225,7 @@ namespace {
 			victim->KillImpl(pc, total, true, true);
 			SKSE::log::info("[diag] lethal: dead={}", victim->IsDead());
 		}
-		Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
+		Msg(g_crit.kind == Kind::kBackstab ? "뒤잡!" : "앞잡!");
 		SKSE::log::info("[diag] stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
 
@@ -225,7 +246,6 @@ namespace {
 	void ShowGroggy(RE::Actor* a, float seconds)
 	{
 		if (!Cfg().parryEffect) return;
-		RE::PlaySound("UISkillIncreaseSD");
 		if (auto* shader = ParryShader())
 			a->ApplyEffectShader(shader, seconds);
 		else
@@ -234,6 +254,7 @@ namespace {
 
 	void EndRecover(const Recover& r)
 	{
+		if (r.madeEssential) ClearBaseEssential();
 		auto a = r.actor.get();
 		if (a && r.madeEssential) a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
 	}
@@ -377,6 +398,7 @@ namespace {
 		if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
 			flags.set(RE::Actor::BOOL_FLAGS::kEssential);
 			madeEssential = true;
+			SetBaseEssential(target.get());
 		}
 		auto play = [&]() { return process->SetupSpecialIdle(pc, RE::DEFAULT_OBJECT::kActionIdle, idle, false, false, target.get()); };
 		ClearKillMove(pc);
@@ -399,7 +421,10 @@ namespace {
 			if (!started) idle = first;
 		}
 		if (!started) {
-			if (madeEssential) flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
+			if (madeEssential) {
+				flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
+				ClearBaseEssential();
+			}
 			Place(pc, oldPos, oldHeading);
 			target->data.angle.z = heading;
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
@@ -415,6 +440,7 @@ namespace {
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = true;
+		g_motion = idle->GetFormEditorID();
 		SKSE::log::info("[diag] motion: {}", idle->GetFormEditorID());
 		if (Cfg().invulnerable) SetPlayerGhost(true);
 		g_ghostLeft = 0;
@@ -508,6 +534,14 @@ namespace {
 
 		if (!g_crit.active) return;
 		g_crit.time += dt;
+		// 데미지를 주기 전에 죽었다면 모션이 직접 죽인 것: 다음부터 제외
+		if (auto v = g_crit.victim.get(); v && v->IsDead() && g_crit.hitTime < 0 && !g_motion.empty()) {
+			SKSE::log::warn("[diag] instant death by motion {}, blocking it", g_motion);
+			std::ofstream(kBlockedFile, std::ios::app) << g_motion << '\n';
+			for (auto& pool : g_pool)
+				std::erase_if(pool, [&](RE::TESIdleForm* f) { return g_motion == f->GetFormEditorID(); });
+			g_motion.clear();
+		}
 		auto victim = g_crit.victim.get();
 		const bool lost = !victim || !victim->Is3DLoaded() || pc->IsDead() || pc->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal;
 		// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
@@ -533,7 +567,10 @@ namespace {
 			if (!Cfg().parryOn || !blocked || !g_windowOpen || g_blockTime > Cfg().parryWindow.value || !MeleeWeapon(attacker)) return;
 			g_windowOpen = false;  // 방어 1회당 패링 1회
 			if (Humanoid(attacker) && Usable(attacker)) g_parried = attacker->GetHandle();
+			fx::Parry(pc, attacker);
+			return;
 		}
+		if (attacker == pc && !g_crit.active && !blocked) fx::OnPlayerHit(pc, victim);
 	}
 
 	// 패링 성공 처리, 강공격 추가 데미지, 처리 중 무적
@@ -545,7 +582,7 @@ namespace {
 			const auto h = g_parried;
 			std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == h; });
 			g_groggy.push_back({ h, Cfg().groggy.value, 0.1f, {}, 0, false });
-			Msg("Parry!");
+			Msg("패링!");
 		}
 		g_parried = {};
 		health = Health(pc);
@@ -637,6 +674,7 @@ namespace {
 			}
 			std::scoped_lock l(g_lock);
 			ApplyPending(self);
+			fx::Update(self);
 			if (std::exchange(g_attackPressed, false) && dt > 0 && g_retry <= 0) {
 				g_retries = 0;
 				TryCritical(self);
@@ -694,6 +732,12 @@ namespace {
 			else if (name.starts_with("pa_2hm")) g_pool[1].push_back(idle);
 			else if (name.starts_with("pa_2hw")) g_pool[2].push_back(idle);
 		}
+		std::ifstream blockedIn(kBlockedFile);
+		for (std::string line; std::getline(blockedIn, line);) {
+			const auto bad = Lower(core::Trim(line).c_str());
+			for (auto& pool : g_pool)
+				std::erase_if(pool, [&](RE::TESIdleForm* f) { return Lower(f->GetFormEditorID()) == bad; });
+		}
 		for (int cat = 0; cat < 3; ++cat) {
 			std::ranges::sort(g_pool[cat], {}, [](RE::TESIdleForm* f) { return Lower(f->GetFormEditorID()); });
 			for (std::size_t n = 0; n < g_pool[cat].size(); ++n)
@@ -718,6 +762,7 @@ void InstallHooks()
 	REL::Relocation<std::uintptr_t> pcAnim{ RE::VTABLE_PlayerCharacter[2] };
 	AnimHook<1>::original = pcAnim.write_vfunc(0x1, AnimHook<1>::thunk);
 	FindIdles();
+	fx::Init();
 }
 
 void Reset()
@@ -728,6 +773,7 @@ void Reset()
 	g_groggy.clear();
 	g_cooldown.clear();
 	g_blockTime = g_whiff = g_retry = 0;
+	fx::Reset();
 	SetPlayerGhost(false);
 	g_swallow = false;
 	g_wasBlocking = g_windowOpen = g_attackPressed = false;
@@ -741,6 +787,7 @@ void ReleaseAll()
 	for (auto& g : g_groggy)
 		if (g.started) EndGroggyAnim(g.actor.get().get());
 	g_groggy.clear();
+	fx::Reset();
 	SetPlayerGhost(false);
 	for (auto& r : g_recover) EndRecover(r);
 	g_recover.clear();

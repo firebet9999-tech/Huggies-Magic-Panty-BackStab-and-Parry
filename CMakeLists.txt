@@ -8,7 +8,7 @@ set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(extern/CommonLibSSE-NG EXCLUDE_FROM_ALL)
 include(extern/CommonLibSSE-NG/cmake/CommonLibSSE.cmake)
 
-add_commonlibsse_plugin(${PROJECT_NAME} SOURCES src/main.cpp src/Combat.cpp src/Settings.cpp src/Menu.cpp)
+add_commonlibsse_plugin(${PROJECT_NAME} SOURCES src/main.cpp src/Combat.cpp src/Settings.cpp src/Menu.cpp src/Effects.cpp)
 target_include_directories(${PROJECT_NAME} PRIVATE src extern/smf)
 target_precompile_headers(${PROJECT_NAME} PRIVATE src/PCH.h)
 target_compile_options(${PROJECT_NAME} PRIVATE /utf-8 /W4)
