@@ -28,8 +28,9 @@ struct Settings {
 	Float idle2HM{ "Paired", "iIdle2HM", "양손검 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
 	Float idle2HW{ "Paired", "iIdle2HW", "도끼/해머 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
 	Float launchDelay{ "Paired", "fLaunchDelay", "타격 후 날리기까지(초)", 0.8f, 0.1f, 4.f };
-	Float launchForce{ "Paired", "fLaunchForce", "날리는 힘", 8.f, 0.f, 30.f };
+	Float launchForce{ "Paired", "fLaunchForce", "앞잡: 날리는 힘", 8.f, 0.f, 30.f };
 
+	Float backstabForce{ "Paired", "fBackstabForce", "백스탭: 쓰러뜨리는 힘", 0.2f, 0.05f, 3.f };
 	Float getUpDelay{ "Critical", "fGetUpDelay", "NPC가 일어나기 시작하는 시간(초)", 1.5f, 0.3f, 10.f };
 
 	Float parryWindow{ "Parry", "fParryWindow", "패링 인정 시간(초)", 0.3f, 0.05f, 1.f };
@@ -48,7 +49,7 @@ struct Settings {
 	{
 		for (auto* p : { &backstabMult, &riposteMult, &range, &behindCone, &frontCone, &dist1H, &distDagger, &dist2H,
 				 &cooldown, &parryWindow, &parryCooldown, &groggy,
-				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchDelay, &launchForce, &getUpDelay }) f(*p);
+				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchDelay, &launchForce, &getUpDelay, &backstabForce }) f(*p);
 	}
 	template <class F> void ForEachBool(F&& f)
 	{

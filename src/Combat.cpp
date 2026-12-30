@@ -32,7 +32,7 @@ namespace {
 	std::vector<Timed> g_cooldown;
 	float g_blockTime = 0, g_whiff = 0;
 	float g_retry = 0;  // 앞잡 킬무브 재시도
-	bool g_retried = false;
+	int g_retries = 0;
 	bool g_wasBlocking = false, g_windowOpen = false;
 	bool g_attackPressed = false;
 	float g_lastHealth = 0, g_critHealth = 0;
@@ -48,6 +48,17 @@ namespace {
 	core::Vec2 XY(const RE::NiPoint3& p) { return { p.x, p.y }; }
 
 	float Health(RE::Actor* a) { return a->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth); }
+
+	// ActorValueOwner vtable 06: (modifier, actorValue, value). 음수면 데미지.
+	// 라이브러리 선언에 기대지 않고 직접 호출한다
+	void ChangeHealth(RE::Actor* a, float delta)
+	{
+		auto* owner = a->AsActorValueOwner();
+		auto* vtbl = *reinterpret_cast<std::uintptr_t**>(owner);
+		using Fn = void (*)(RE::ActorValueOwner*, std::uint32_t, RE::ActorValue, float);
+		constexpr std::uint32_t kDamageModifier = 2;
+		reinterpret_cast<Fn>(vtbl[0x06])(owner, kDamageModifier, RE::ActorValue::kHealth, delta);
+	}
 
 	bool Usable(RE::Actor* a)
 	{
@@ -148,7 +159,9 @@ namespace {
 		}
 		const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
 		const float total = std::fabs(hit.totalDamage) * diff * mult;
-		victim->AsActorValueOwner()->RestoreActorValue(RE::ActorValue::kHealth, -total);
+		const float before = Health(victim);
+		ChangeHealth(victim, -total);
+		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
 		Msg(g_crit.kind == Kind::kBackstab ? "Backstab!" : "Riposte!");
 		SKSE::log::info("[diag] stab: base={:.1f} difficulty={:.2f} total={:.1f}", hit.totalDamage, diff, total);
 	}
@@ -301,15 +314,13 @@ namespace {
 			Place(pc, oldPos, oldHeading);
 			target->data.angle.z = heading;
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
-			if (kind == Kind::kRiposte) {
-				// 무릎 꿇기에서 빠져나올 시간을 두고 한 번 더
-				if (!g_retried) {
-					g_retried = true;
-					g_retry = 0.35f;
-					return true;
-				}
-				target->NotifyAnimationGraph("BleedOutStart");
+			// 일반 공격/기상 동작에서 빠져나올 시간을 두고 다시 시도
+			if (g_retries < 2) {
+				++g_retries;
+				g_retry = 0.3f;
+				return true;
 			}
+			if (kind == Kind::kRiposte) target->NotifyAnimationGraph("BleedOutStart");
 			return false;
 		}
 
@@ -330,7 +341,7 @@ namespace {
 		RestoreMortality(victim);
 		if (!victim || victim->IsDead()) return;
 		auto* process = pc->GetActorRuntimeData().currentProcess;
-		const float force = Cfg().launchForce.value;
+		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
 		if (g_crit.hitTime >= 0 && process && force > 0) {
 			victim->NotifyAnimationGraph("PairEnd");
 			victim->NotifyAnimationGraph("IdleForceDefaultState");
@@ -424,10 +435,9 @@ namespace {
 	// 패링 성공 처리, 강공격 추가 데미지, 처리 중 무적
 	void ApplyPending(RE::PlayerCharacter* pc)
 	{
-		auto* values = pc->AsActorValueOwner();
 		float health = Health(pc);
 		if (auto attacker = g_parried.get()) {
-			if (!pc->IsDead() && g_lastHealth > health) values->RestoreActorValue(RE::ActorValue::kHealth, g_lastHealth - health);
+			if (!pc->IsDead() && g_lastHealth > health) ChangeHealth(pc, g_lastHealth - health);
 			const auto h = g_parried;
 			std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == h; });
 			g_groggy.push_back({ h, Cfg().groggy.value, 0.1f, {}, 0, false });
@@ -436,7 +446,7 @@ namespace {
 		g_parried = {};
 		health = Health(pc);
 		if (g_crit.active && Cfg().invulnerable && !pc->IsDead() && health < g_critHealth)
-			values->RestoreActorValue(RE::ActorValue::kHealth, g_critHealth - health);
+			ChangeHealth(pc, g_critHealth - health);
 		g_lastHealth = Health(pc);
 	}
 
@@ -485,7 +495,7 @@ namespace {
 			std::scoped_lock l(g_lock);
 			ApplyPending(self);
 			if (std::exchange(g_attackPressed, false) && dt > 0 && g_retry <= 0) {
-				g_retried = false;
+				g_retries = 0;
 				TryCritical(self);
 			}
 			Update(self, dt);
