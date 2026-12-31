@@ -36,9 +36,14 @@ namespace {
 		static void thunk(RE::Actor* self, RE::Actor* attacker, float damage, bool sendEvent, bool ragdoll)
 		{
 			if (self && self->GetFormID() == g_victim.load()) {
-				SKSE::log::info("[kill] KillImpl t={:.3f} damage={:.1f} attacker={:08X} sendEvent={} ragdoll={}", g_time.load(), damage,
-					attacker ? attacker->GetFormID() : 0, sendEvent, ragdoll);
-				SKSE::log::info("[kill] callers: {}", Stack());
+				if (Settings::Get().killDiag) {
+					SKSE::log::info("[kill] KillImpl t={:.3f} damage={:.1f} attacker={:08X} sendEvent={} ragdoll={}", g_time.load(), damage,
+						attacker ? attacker->GetFormID() : 0, sendEvent, ragdoll);
+					SKSE::log::info("[kill] callers: {}", Stack());
+				}
+				// 페어 모션 중 애니메이션이 직접 요청한 즉사만 차단한다.
+				// 타격 프레임의 정식 치명타는 combat::Stab 쪽에서 End() 후 실행한다.
+				return;
 			}
 			original(self, attacker, damage, sendEvent, ragdoll);
 		}
@@ -82,8 +87,8 @@ void Install()
 
 void Begin(RE::Actor* pc, RE::Actor* victim, const char* motion)
 {
-	if (!Settings::Get().killDiag) return;
 	End();
+	if (!pc || !victim) return;
 	g_handle = victim->GetHandle();
 	g_player = pc->GetHandle();
 	g_time = 0;
@@ -91,15 +96,22 @@ void Begin(RE::Actor* pc, RE::Actor* victim, const char* motion)
 	g_state = -1;
 	g_dead = false;
 	g_victim = victim->GetFormID();
-	victim->AddAnimationGraphEventSink(&g_anim);
-	pc->AddAnimationGraphEventSink(&g_anim);
-	SKSE::log::info("[kill] ===== begin motion={} victim={:08X} =====", motion ? motion : "?", victim->GetFormID());
+	if (Settings::Get().killDiag) {
+		victim->AddAnimationGraphEventSink(&g_anim);
+		pc->AddAnimationGraphEventSink(&g_anim);
+		SKSE::log::info("[kill] ===== begin motion={} victim={:08X} =====", motion ? motion : "?", victim->GetFormID());
+	}
 }
 
 // 체력/생존 상태가 바뀌는 프레임을 기록, 6초 뒤 종료
+void EndProtection()
+{
+	End();
+}
+
 void Update(float dt)
 {
-	if (g_victim.load() == 0 || dt <= 0) return;
+	if (!Settings::Get().killDiag || g_victim.load() == 0 || dt <= 0) return;
 	g_time = g_time.load() + dt;
 	auto a = g_handle.get();
 	if (!a || g_time.load() > 6.0f) {

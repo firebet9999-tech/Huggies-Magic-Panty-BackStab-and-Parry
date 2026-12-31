@@ -252,6 +252,7 @@ namespace {
 		ChangeHealth(victim, -total);
 		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
 		if (Health(victim) <= 0.0f && !victim->IsDead() && !victim->IsEssential()) {
+			diag::EndProtection();  // 모션 중 KillImpl 차단을 해제한 뒤 정식 치명타 처리
 			victim->KillImpl(pc, total, true, true);
 			SKSE::log::info("[diag] lethal: dead={}", victim->IsDead());
 		}
@@ -495,6 +496,7 @@ namespace {
 			// 모션 중에는 처치가 보류될 수 있으므로 한 번 더
 			ClearKillMove(victim);
 			RestoreMortality(victim);
+			diag::EndProtection();
 			victim->KillImpl(pc, 0.0f, true, true);
 			SKSE::log::info("[diag] lethal at finish: dead={}", victim->IsDead());
 			return;
@@ -589,14 +591,10 @@ namespace {
 		// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
 		const float end = g_crit.stabAt + Cfg().launchDelay.value;
 		const bool finishing = lost || g_crit.time >= end;
-		// 블러/흔들림은 찌르는 순간, 데미지는 설정에 따라 그때 또는 모션 종료 시점
-		if (!lost && !g_crit.fxDone && g_crit.time >= g_crit.stabAt) {
-			g_crit.fxDone = true;
-			fx::Stab(pc, victim.get());
-		}
-		const float damageAt = Cfg().damageAtEnd ? end : g_crit.stabAt;
-		if (!lost && g_crit.hitTime < 0 && g_crit.time >= damageAt) Stab(pc, victim.get());
+		// 데미지와 타격 효과는 시간 추정이 아닌 플레이어 애니메이션 HitFrame에서 처리한다.
+		// HitFrame이 오지 않은 모션은 임의로 데미지를 발생시키지 않는다.
 		if (finishing) {
+			diag::EndProtection();
 			FinishVictim(pc, victim.get());
 			ClearKillMove(pc);
 			ClearKillMove(victim.get());
@@ -754,12 +752,22 @@ namespace {
 		{
 			if (event && event->holder) {
 				std::scoped_lock l(g_lock);
-				const bool recovering = std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor.get().get() == event->holder; });
-				if ((recovering || (g_crit.active && g_crit.paired)) && Lower(event->tag.c_str()) == "killactor") {
+				const auto tag = Lower(event->tag.c_str());
+				auto* pc = RE::PlayerCharacter::GetSingleton();
+				if (g_crit.active && g_crit.paired && event->holder == pc && tag == "hitframe" && g_crit.hitTime < 0.0f) {
 					auto victim = g_crit.victim.get();
-					if (recovering || event->holder == victim.get() || event->holder == RE::PlayerCharacter::GetSingleton()) {
-						if (Cfg().debug) SKSE::log::info("blocked KillActor");
-						return RE::BSEventNotifyControl::kContinue;
+					if (victim && !victim->IsDead() && victim->Is3DLoaded()) {
+						g_crit.fxDone = true;
+						fx::Stab(pc, victim.get());
+						Stab(pc, victim.get());  // 기존 HitData/난이도/방어도/배율 계산
+						if (Cfg().debug) SKSE::log::info("[combat] HitFrame damage applied motion={}", g_motion);
+					}
+				}
+				const bool recovering = std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor.get().get() == event->holder; });
+				if ((recovering || (g_crit.active && g_crit.paired)) && tag == "killactor") {
+					auto victim = g_crit.victim.get();
+					if (recovering || event->holder == victim.get() || event->holder == pc) {
+						if (Cfg().debug) SKSE::log::info("observed KillActor; KillImpl guard remains active");
 					}
 				}
 			}

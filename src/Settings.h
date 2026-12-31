@@ -56,7 +56,7 @@ struct Settings {
 	Bool applyDifficulty{ "Damage", "bApplyDifficulty", "난이도 배율 적용", true };
 	Bool applyArmor{ "Damage", "bApplyArmor", "방어도 적용", true };
 	Bool victimInvulnerable{ "General", "bVictimInvulnerable", "뒤잡/앞잡 모션 중 NPC 무적", true };
-	Bool damageAtEnd{ "Damage", "bDamageAtMotionEnd", "모션이 끝날 때 데미지 적용", true };
+	Bool damageAtEnd{ "Damage", "bDamageAtMotionEnd", "구버전 호환 설정 (현재 HitFrame에서 적용)", true };
 	Bool killDiag{ "General", "bKillDiagnostics", "즉사 원인 기록(진단)", true };
 	Bool parryEffect{ "General", "bParryEffect", "패링 성공 발광/효과음", true };
 	Float parrySize{ "Effects", "fParrySparkSize", "패링 파티클 크기", 1.5f, 0.2f, 5.f };
