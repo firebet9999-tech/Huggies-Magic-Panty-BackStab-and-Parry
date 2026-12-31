@@ -10,11 +10,29 @@ namespace {
 		RE::FormID id;
 		float health;       // 직전 프레임 체력
 		float hit = 0;      // 플레이어에게 맞은 뒤 남은 검사 시간
+		bool reference = false;
 		float allow = 0;    // 검사 제외 시간
 	};
 	std::recursive_mutex g_lock;
 	std::vector<Track> g_tracks;
 	float g_sane = 0;  // 마지막 정상 타격의 피해량
+	RE::FormID g_saneWeapon = 0;
+
+	RE::FormID WeaponID()
+	{
+		auto* pc = RE::PlayerCharacter::GetSingleton();
+		auto* obj = pc ? pc->GetEquippedObject(false) : nullptr;
+		return obj ? obj->GetFormID() : 0;
+	}
+
+	// 게임의 데미지 계산식이 말하는 이번 타격의 크기
+	float Estimate(RE::Actor* victim)
+	{
+		auto* pc = RE::PlayerCharacter::GetSingleton();
+		RE::HitData hit{};
+		hit.Populate(pc, victim, pc->GetEquippedEntryData(false));
+		return std::fabs(hit.totalDamage);
+	}
 
 	float Health(RE::Actor* a) { return a->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth); }
 
@@ -34,7 +52,17 @@ namespace {
 		return weapon ? std::max(1.0f, static_cast<float>(weapon->GetAttackDamage())) : 10.0f;
 	}
 
-	float Limit() { return std::max(Settings::Get().maxNormalHit.value.load(), WeaponDamage() * 30.0f); }
+	// 절대 상한을 넘거나, 최대 체력의 10% 이상이면서 계산값의 4배를 넘으면 비정상
+	bool Abnormal(RE::Actor* victim, float drop)
+	{
+		if (drop > std::max(Settings::Get().maxNormalHit.value.load(), WeaponDamage() * 30.0f)) return true;
+		auto* pc = RE::PlayerCharacter::GetSingleton();
+		if (pc->IsSneaking()) return false;  // 은신 공격 배수는 허용
+		const float max = victim->AsActorValueOwner()->GetPermanentActorValue(RE::ActorValue::kHealth);
+		if (max <= 0 || drop < max * 0.1f) return false;
+		const float estimate = Estimate(victim);
+		return estimate > 0 && drop > estimate * 4.0f;
+	}
 
 	Track* Find(RE::FormID id)
 	{
@@ -46,7 +74,8 @@ namespace {
 	void Correct(RE::Actor* a, Track& t, const char* how)
 	{
 		const float now = Health(a);
-		const float replacement = g_sane > 0 ? g_sane : WeaponDamage();
+		const float estimate = Estimate(a);
+		const float replacement = estimate > 0 ? estimate : WeaponDamage();
 		auto* pc = RE::PlayerCharacter::GetSingleton();
 		auto* process = pc->GetActorRuntimeData().currentProcess;
 		auto* high = process ? process->high : nullptr;
@@ -62,6 +91,7 @@ void Reset()
 	std::scoped_lock l(g_lock);
 	g_tracks.clear();
 	g_sane = 0;
+	g_saneWeapon = 0;
 }
 
 void Allow(RE::Actor* victim)
@@ -70,10 +100,19 @@ void Allow(RE::Actor* victim)
 	if (auto* t = Find(victim->GetFormID())) t->allow = 1.0f;
 }
 
-void OnMeleeHit(RE::Actor* victim)
+void OnMeleeHit(RE::Actor* victim, bool reference)
 {
 	std::scoped_lock l(g_lock);
-	if (auto* t = Find(victim->GetFormID())) t->hit = 0.2f;
+	if (auto* t = Find(victim->GetFormID())) {
+		t->hit = 0.2f;
+		t->reference = reference;
+	}
+}
+
+float ReferenceDamage()
+{
+	std::scoped_lock l(g_lock);
+	return g_saneWeapon == WeaponID() ? g_sane : 0.0f;
 }
 
 bool BlockKill(RE::Actor* victim, RE::Actor* attacker)
@@ -89,8 +128,8 @@ bool BlockKill(RE::Actor* victim, RE::Actor* attacker)
 	std::scoped_lock l(g_lock);
 	auto* t = Find(victim->GetFormID());
 	if (!t || t->allow > 0) return false;
-	const float limit = Limit();
-	if (t->health <= limit || t->health - Health(victim) <= limit) return false;
+	// 정상 피해였어도 죽었을 상황은 막지 않는다
+	if (!Abnormal(victim, t->health - Health(victim)) || t->health <= Estimate(victim)) return false;
 	Correct(victim, *t, "lethal");
 	return true;
 }
@@ -105,10 +144,12 @@ void Update(RE::PlayerCharacter* pc, float dt)
 		if (!a || a->IsDead()) continue;
 		const float drop = t.health - Health(a.get());
 		if (drop <= 0.5f) continue;
-		if (Settings::Get().damageGuard && drop > Limit())
+		if (Settings::Get().damageGuard && Abnormal(a.get(), drop))
 			Correct(a.get(), t, "hit");
-		else
+		else if (t.reference && drop >= 2.0f) {
 			g_sane = drop;
+			g_saneWeapon = WeaponID();
+		}
 		t.hit = 0;
 	}
 	std::vector<Track> next;
@@ -119,6 +160,7 @@ void Update(RE::PlayerCharacter* pc, float dt)
 			Track t{ handle, a->GetFormID(), Health(a.get()) };
 			if (auto* old = Find(t.id)) {
 				t.hit = std::max(0.0f, old->hit - dt);
+				t.reference = old->reference;
 				t.allow = std::max(0.0f, old->allow - dt);
 			}
 			next.push_back(t);

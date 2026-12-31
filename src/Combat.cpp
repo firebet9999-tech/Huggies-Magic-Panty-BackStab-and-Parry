@@ -245,7 +245,14 @@ namespace {
 		SKSE::log::info("[diag] hitdata: total={:.1f} physical={:.1f} resisted={:.1f} armorApplied={:.2f}", hit.totalDamage,
 			hit.physicalDamage, hit.resistedPhysicalDamage, armor);
 		const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
-		const float total = base * diff * mult;
+		// 직전 일반 공격의 실제 피해 x 배율. 기록이 없으면 무기 공격력 기준
+		const float reference = guard::ReferenceDamage();
+		float weaponBase = base;
+		if (auto* obj = pc->GetEquippedObject(false))
+			if (auto* weapon = obj->As<RE::TESObjectWEAP>())
+				weaponBase = static_cast<float>(weapon->GetAttackDamage()) * (1.0f - armor);
+		const float total = reference > 0 ? reference * mult : std::max(base, weaponBase) * diff * mult;
+		SKSE::log::info("[diag] critical reference={:.1f} fallback={:.1f}", reference, std::max(base, weaponBase));
 		const bool lethal = total >= Health(victim);
 		if (lethal) RestoreMortality(victim);  // 진짜 치명타일 때만 죽을 수 있게
 		rewards::OnCritical(pc);
@@ -623,7 +630,10 @@ namespace {
 		}
 		if (attacker == pc && !g_crit.active) {
 			rewards::OnMeleeHit(pc, victim, blocked);
-			guard::OnMeleeHit(victim);
+			auto* process = pc->GetActorRuntimeData().currentProcess;
+			const bool power = process && process->high && process->high->attackData &&
+			                   process->high->attackData->data.flags.any(RE::AttackData::AttackFlag::kPowerAttack);
+			guard::OnMeleeHit(victim, !blocked && !power);
 			if (!blocked) fx::OnPlayerHit(pc, victim);
 		}
 	}
