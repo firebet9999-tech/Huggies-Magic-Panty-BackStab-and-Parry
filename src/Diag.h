@@ -3,5 +3,6 @@
 namespace diag {
 	void Install();
 	void Begin(RE::Actor* pc, RE::Actor* victim, const char* motion);
-	void Update(float dt);\n\tvoid EndProtection();
+	void Update(float dt);
+	void EndProtection();
 }
