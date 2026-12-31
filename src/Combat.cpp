@@ -25,7 +25,7 @@ namespace {
 		float stabAt = 0;
 	};
 	struct Timed { RE::ActorHandle actor; float left; };
-	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; };
+	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; float restagger = 1.2f; };
 
 	// 날려진 NPC: 일어난 뒤까지 KillActor 차단 + 임시 essential
 	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; bool sheathed = false, redrawn = false; };
@@ -352,9 +352,22 @@ namespace {
 		});
 	}
 
+	bool Kneeling() { return Cfg().groggyStyle.value > 0.5f; }
+
+	void StartGroggyAnim(RE::Actor* a)
+	{
+		if (Kneeling()) {
+			a->NotifyAnimationGraph("BleedOutStart");
+		} else {
+			a->SetGraphVariableFloat("staggerDirection", 0.0f);
+			a->SetGraphVariableFloat("staggerMagnitude", 1.0f);
+			a->NotifyAnimationGraph("staggerStart");
+		}
+	}
+
 	void EndGroggyAnim(RE::Actor* a)
 	{
-		if (a && !a->IsDead()) a->NotifyAnimationGraph("BleedOutStop");
+		if (a && !a->IsDead()) a->NotifyAnimationGraph(Kneeling() ? "BleedOutStop" : "staggerStop");
 	}
 
 	// 대상을 고르고 처리를 시작. false 면 평소 공격이 나간다
@@ -468,12 +481,12 @@ namespace {
 			target->data.angle.z = heading;
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
 			// 일반 공격/기상 동작에서 빠져나올 시간을 두고 다시 시도
-			if (g_retries < 5) {
+			if (g_retries < 15) {
 				++g_retries;
-				g_retry = 0.3f;
+				g_retry = 0.1f;
 				return true;
 			}
-			if (kind == Kind::kRiposte) target->NotifyAnimationGraph("BleedOutStart");
+			if (kind == Kind::kRiposte) StartGroggyAnim(target.get());
 			return false;
 		}
 
@@ -549,7 +562,7 @@ namespace {
 				if (g.delay > 0) return false;
 				a->NotifyAnimationGraph("attackStop");
 				a->NotifyAnimationGraph("staggerStop");
-				a->NotifyAnimationGraph("BleedOutStart");
+				StartGroggyAnim(a.get());
 				g.started = true;
 				ShowGroggy(a.get(), g.left);
 				g.pos = a->GetPosition();
@@ -560,6 +573,12 @@ namespace {
 			if (g.left <= 0) {
 				EndGroggyAnim(a.get());
 				return true;
+			}
+			// 비틀거림은 짧으므로 그로기 동안 다시 재생 (킬무브 시도 중에는 건드리지 않음)
+			if (!Kneeling() && g_retry <= 0 && (g.restagger -= dt) <= 0) {
+				a->NotifyAnimationGraph("attackStop");
+				StartGroggyAnim(a.get());
+				g.restagger = 1.2f;
 			}
 			Place(a.get(), g.pos, g.heading);
 			return false;

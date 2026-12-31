@@ -52,6 +52,7 @@ struct Settings {
 
 	Float parryWindow{ "Parry", "fParryWindow", "패링 인정 시간(초)", 0.3f, 0.05f, 1.f };
 	Float parryCooldown{ "Parry", "fWhiffCooldown", "패링 실패 후 대기(초)", 0.5f, 0.f, 3.f };
+	Float groggyStyle{ "Parry", "iGroggyStyle", "그로기 자세 (0 서서 비틀, 1 무릎 꿇기: 앞잡 지연)", 0.f, 0.f, 1.f };
 	Float groggy{ "Parry", "fGroggySeconds", "그로기 시간(초)", 3.f, 1.f, 10.f };
 
 	Bool applyDifficulty{ "Damage", "bApplyDifficulty", "난이도 배율 적용", true };
@@ -59,7 +60,7 @@ struct Settings {
 	Bool victimInvulnerable{ "General", "bVictimInvulnerable", "뒤잡/앞잡 모션 중 NPC 무적", false };
 	Bool damageAtEnd{ "Damage", "bDamageAtMotionEnd", "모션이 끝날 때 데미지 적용", true };
 	Bool killDiag{ "General", "bKillDiagnostics", "즉사 원인 기록(진단)", true };
-	Bool damageGuard{ "Damage", "bDamageGuard", "비정상 피해 보호", true };
+	Bool damageGuard{ "Damage", "bDamageGuard", "비정상 피해 보호", false };
 	Bool parryEffect{ "General", "bParryEffect", "패링 성공 발광/효과음", true };
 	Float parrySize{ "Effects", "fParrySparkSize", "패링 파티클 크기", 1.5f, 0.2f, 5.f };
 	Float parryCount{ "Effects", "iParrySparkCount", "패링 파티클 개수", 4.f, 0.f, 20.f };
@@ -119,7 +120,7 @@ struct Settings {
 				 &cooldown, &parryWindow, &parryCooldown, &groggy,
 				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchDelay, &launchForce, &getUpDelay, &backstabForce, &riposteRange, &ghostExtra, &getUpCut,
 				 &parrySize, &parryCount, &parryVolume, &killChancePlayer, &killChanceNPC, &blurIndex, &blurStrength, &blurSeconds, &stabShake, &shakeSeconds,
-				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit }) f(*p);
+				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle }) f(*p);
 		for (auto& row : weapon)
 			for (auto& v : row) f(v);
 	}

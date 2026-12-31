@@ -4,8 +4,8 @@
 
 namespace rewards {
 namespace {
-	RE::TESEffectShader* g_red = nullptr;
-	RE::TESEffectShader* g_green = nullptr;
+	RE::TESEffectShader* g_healShader = nullptr;
+	RE::BGSArtObject* g_healArt = nullptr;
 
 	// 휘두름 추적 (헛스윙 판정)
 	bool g_swing = false, g_power = false, g_hit = false;
@@ -31,27 +31,11 @@ namespace {
 		reinterpret_cast<Fn>(vtbl[0x06])(owner, 2u, av, delta);
 	}
 
-	RE::TESEffectShader* MakeShader(RE::TESEffectShader* source, std::uint8_t r, std::uint8_t g, std::uint8_t b)
+	void Glow(RE::Actor* a)
 	{
-		auto* factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::TESEffectShader>();
-		auto* shader = factory ? factory->Create() : nullptr;
-		if (!shader) return nullptr;
-		shader->data = source->data;
-		shader->fillTexture.textureName = source->fillTexture.textureName;
-		shader->membranePaletteTexture.textureName = source->membranePaletteTexture.textureName;
-		const RE::Color color{ r, g, b, 255 };
-		shader->data.fillTextureEffectColorKey1 = color;
-		shader->data.fillTextureEffectColorKey2 = color;
-		shader->data.fillTextureEffectColorKey3 = color;
-		shader->data.edgeEffectColor = color;
-		shader->data.fillTextureEffectPersistentAlphaRatio = 0.2f;  // 미약하게
-		shader->data.edgeEffectPersistentAlphaRatio = 0.35f;
-		return shader;
-	}
-
-	void Glow(RE::Actor* a, RE::TESEffectShader* shader)
-	{
-		if (Cfg().rewardEffect && shader) a->ApplyEffectShader(shader, 0.6f);
+		if (!Cfg().rewardEffect) return;
+		if (g_healShader) a->ApplyEffectShader(g_healShader, 1.0f);
+		if (g_healArt) a->ApplyArtObject(g_healArt, 1.0f);
 	}
 
 	void Heal(RE::PlayerCharacter* pc, float flat, float percent)
@@ -60,7 +44,7 @@ namespace {
 		const float amount = flat + pc->AsActorValueOwner()->GetPermanentActorValue(RE::ActorValue::kHealth) * percent / 100.0f;
 		if (amount <= 0) return;
 		Change(pc, RE::ActorValue::kHealth, amount);
-		Glow(pc, g_red);
+		Glow(pc);
 	}
 
 	bool PowerAttacking(RE::PlayerCharacter* pc)
@@ -121,16 +105,21 @@ namespace {
 
 void Init()
 {
-	// 바닐라 Oakflesh 의 막 셰이더를 복제해 색만 바꾼다
-	g_red = g_green = nullptr;
-	auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(0x0005AD5C);
-	auto* effect = spell && !spell->effects.empty() && spell->effects[0] ? spell->effects[0]->baseEffect : nullptr;
-	auto* source = effect ? (effect->data.effectShader ? effect->data.effectShader : effect->data.enchantShader) : nullptr;
-	if (source) {
-		g_red = MakeShader(source, 200, 25, 25);
-		g_green = MakeShader(source, 30, 200, 60);
+	// 바닐라 회복 마법(Fast Healing, 없으면 Healing)의 연출을 그대로 사용
+	g_healShader = nullptr;
+	g_healArt = nullptr;
+	for (RE::FormID id : { 0x00012FD2u, 0x00012FCCu }) {
+		auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(id);
+		if (!spell) continue;
+		for (auto* e : spell->effects) {
+			auto* base = e ? e->baseEffect : nullptr;
+			if (!base) continue;
+			if (!g_healShader) g_healShader = base->data.effectShader;
+			if (!g_healArt) g_healArt = base->data.hitEffectArt;
+		}
+		if (g_healShader || g_healArt) break;
 	}
-	SKSE::log::info("[diag] reward shaders: {}", g_red && g_green);
+	SKSE::log::info("[diag] heal visuals: shader={} art={}", g_healShader != nullptr, g_healArt != nullptr);
 }
 
 void Reset()
@@ -167,7 +156,7 @@ void OnMeleeHit(RE::PlayerCharacter* pc, RE::Actor* victim, bool blocked)
 	// 약공격이 실제로 들어갔을 때만, 휘두름 한 번에 한 번
 	if (first && !blocked && !PowerAttacking(pc) && Cfg().hitStamina.value > 0) {
 		Change(pc, RE::ActorValue::kStamina, Cfg().hitStamina.value);
-		Glow(pc, g_green);
+		Glow(pc);
 	}
 }
 
