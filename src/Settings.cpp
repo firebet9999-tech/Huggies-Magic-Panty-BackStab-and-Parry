@@ -23,7 +23,8 @@ void Settings::Load()
 	Reset();
 	std::ifstream in(kPath);
 	if (!in) {
-		SKSE::log::warn("INI not found, using defaults");
+		SKSE::log::warn("INI not found, writing defaults");
+		Save();
 		return;
 	}
 	std::map<std::string, std::string> kv;

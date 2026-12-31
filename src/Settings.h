@@ -34,6 +34,18 @@ struct Settings {
 	Float launchDelay{ "Paired", "fLaunchDelay", "타격 후 날리기까지(초)", 0.8f, 0.f, 4.f };
 	Float launchForce{ "Paired", "fLaunchForce", "앞잡: 날리는 힘", 8.f, 0.f, 30.f };
 
+	Float parryHeal{ "Reward", "fParryHeal", "패링 성공 체력 회복(수치)", 10.f, 0.f, 200.f };
+	Float parryHealPct{ "Reward", "fParryHealPercent", "패링 성공 체력 회복(최대치 %)", 5.f, 0.f, 100.f };
+	Float critHeal{ "Reward", "fCriticalHeal", "뒤잡/앞잡 체력 회복(수치)", 20.f, 0.f, 300.f };
+	Float critHealPct{ "Reward", "fCriticalHealPercent", "뒤잡/앞잡 체력 회복(최대치 %)", 8.f, 0.f, 100.f };
+	Float hitStamina{ "Reward", "fLightHitStamina", "약공격 적중 스태미나 회복", 8.f, 0.f, 100.f };
+	Float missLight{ "Reward", "fMissLightStamina", "약공격 빗나감 스태미나 소모", 5.f, 0.f, 100.f };
+	Float missPower{ "Reward", "fMissPowerStamina", "강공격 빗나감 스태미나 소모", 20.f, 0.f, 150.f };
+	Float reflectMagicka{ "Reward", "fReflectMagicka", "투사체 반사 마나 소모", 20.f, 0.f, 200.f };
+	Float reflectStamina{ "Reward", "fReflectStamina", "투사체 반사 스태미나 소모", 20.f, 0.f, 200.f };
+	Bool rewardEffect{ "Reward", "bRewardEffect", "회복 이펙트 표시", true };
+	Bool missDrain{ "Reward", "bMissDrain", "빗나감 스태미나 소모 사용", true };
+	Bool reflect{ "Reward", "bShieldReflect", "방패 투사체 반사 사용", true };
 	Float backstabForce{ "Paired", "fBackstabForce", "뒤잡: 쓰러뜨리는 힘", 0.f, 0.f, 3.f };
 	Float getUpDelay{ "Critical", "fGetUpDelay", "NPC가 일어나기 시작하는 시간(초)", 0.4f, 0.1f, 10.f };
 
@@ -43,6 +55,9 @@ struct Settings {
 
 	Bool applyDifficulty{ "Damage", "bApplyDifficulty", "난이도 배율 적용", true };
 	Bool applyArmor{ "Damage", "bApplyArmor", "방어도 적용", true };
+	Bool victimInvulnerable{ "General", "bVictimInvulnerable", "뒤잡/앞잡 모션 중 NPC 무적", true };
+	Bool damageAtEnd{ "Damage", "bDamageAtMotionEnd", "모션이 끝날 때 데미지 적용", true };
+	Bool killDiag{ "General", "bKillDiagnostics", "즉사 원인 기록(진단)", true };
 	Bool parryEffect{ "General", "bParryEffect", "패링 성공 발광/효과음", true };
 	Float parrySize{ "Effects", "fParrySparkSize", "패링 파티클 크기", 1.5f, 0.2f, 5.f };
 	Float parryCount{ "Effects", "iParrySparkCount", "패링 파티클 개수", 4.f, 0.f, 20.f };
@@ -50,8 +65,8 @@ struct Settings {
 	Float killChancePlayer{ "Killmove", "iKillChancePlayer", "바닐라 킬무브 확률: 플레이어→NPC (-1 게임 기본)", -1.f, -1.f, 100.f };
 	Float killChanceNPC{ "Killmove", "iKillChanceNPC", "바닐라 킬무브 확률: NPC→플레이어 (-1 게임 기본)", -1.f, -1.f, 100.f };
 	Float blurIndex{ "Effects", "iBlurEffect", "라디얼 블러 종류 번호", 0.f, 0.f, 39.f };
-	Float blurStrength{ "Effects", "fStabBlur", "뒤잡/앞잡 라디얼 블러 세기", 1.f, 0.f, 2.f };
-	Float blurSeconds{ "Effects", "fBlurSeconds", "라디얼 블러 지속(초)", 0.3f, 0.05f, 2.f };
+	Float blurStrength{ "Effects", "fStabBlur", "뒤잡/앞잡 라디얼 블러 세기", 1.6f, 0.f, 2.f };
+	Float blurSeconds{ "Effects", "fBlurSeconds", "라디얼 블러 지속(초)", 0.35f, 0.05f, 2.f };
 	Float stabShake{ "Effects", "fStabShake", "뒤잡/앞잡 카메라 흔들림", 0.6f, 0.f, 2.f };
 	Float shakeSeconds{ "Effects", "fShakeSeconds", "흔들림/진동 지속(초)", 0.2f, 0.05f, 1.f };
 	Bool hitEffects{ "General", "bHitEffects", "일반 타격감 효과 사용", true };
@@ -101,13 +116,14 @@ struct Settings {
 		for (auto* p : { &backstabMult, &riposteMult, &range, &behindCone, &frontCone, &dist1H, &distDagger, &dist2H,
 				 &cooldown, &parryWindow, &parryCooldown, &groggy,
 				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchDelay, &launchForce, &getUpDelay, &backstabForce, &riposteRange, &ghostExtra, &getUpCut,
-				 &parrySize, &parryCount, &parryVolume, &killChancePlayer, &killChanceNPC, &blurIndex, &blurStrength, &blurSeconds, &stabShake, &shakeSeconds }) f(*p);
+				 &parrySize, &parryCount, &parryVolume, &killChancePlayer, &killChanceNPC, &blurIndex, &blurStrength, &blurSeconds, &stabShake, &shakeSeconds,
+				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina }) f(*p);
 		for (auto& row : weapon)
 			for (auto& v : row) f(v);
 	}
 	template <class F> void ForEachBool(F&& f)
 	{
-		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &notify, &debug, &parryEffect, &applyDifficulty, &applyArmor, &hitEffects }) f(*p);
+		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &notify, &debug, &parryEffect, &killDiag, &victimInvulnerable, &damageAtEnd, &applyDifficulty, &applyArmor, &hitEffects, &rewardEffect, &missDrain, &reflect }) f(*p);
 	}
 
 	static Settings& Get();

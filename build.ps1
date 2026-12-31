@@ -18,5 +18,8 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
 cmake --build build --config Release; Check
 
 New-Item -ItemType Directory -Force dist/SKSE/Plugins | Out-Null
+# 예전 이름의 파일이 저장소에 남아 있어도 결과물에 섞이지 않게
+Remove-Item dist/SKSE/Plugins/BackstabRiposte.* -ErrorAction SilentlyContinue
+if (-not (Test-Path dist/SKSE/Plugins/HMPCombat.ini)) { throw "dist/SKSE/Plugins/HMPCombat.ini 가 없습니다" }
 Copy-Item build/Release/HMPCombat.dll dist/SKSE/Plugins/
 Write-Host "완료: dist 폴더를 모드 매니저로 설치하세요"

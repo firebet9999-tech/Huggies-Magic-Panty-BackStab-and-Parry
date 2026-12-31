@@ -1,4 +1,4 @@
-# Backstab & Riposte (Skyrim SE 1.7.104)
+# HMP Combat (Skyrim SE 1.7.104)
 
 ## 빌드
 - PC: `powershell -ExecutionPolicy Bypass -File build.ps1`
@@ -13,7 +13,7 @@ ESP, Nemesis/Pandora 불필요. zxlice 원본 모드와 동시에 켜지 마세�
 - 패링: 적 공격이 닿기 직전에 방어
 - 앞잡: 그로기(무릎 꿇음) 적 정면에서 공격
 
-## 테스트 순서 (bDebugLog=true, 로그: Documents\My Games\Skyrim Special Edition\SKSE\BackstabRiposte.log)
+## 테스트 순서 (bDebugLog=true, 로그: Documents\My Games\Skyrim Special Edition\SKSE\HMPCombat.log)
 1. 로그에 `runtime 1.7.104` 와 `ready` 확인
 2. 백스탭 시 `critical: base=.. extra=..` 가 찍히는지 (체력 감소 = 일반의 5배인지)
 3. 검/단검/양손 무기로 거리 확인, 빗나가면 fDistance* 조정

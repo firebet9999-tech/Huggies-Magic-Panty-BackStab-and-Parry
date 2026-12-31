@@ -1,7 +1,9 @@
 #include "PCH.h"
 #include "Combat.h"
 #include "Core.h"
+#include "Diag.h"
 #include "Effects.h"
+#include "Rewards.h"
 #include "Settings.h"
 
 namespace combat {
@@ -15,6 +17,7 @@ namespace {
 		RE::NiPoint3 attackerPos, victimPos;
 		float attackerHeading = 0, victimHeading = 0;
 		float time = 0, hitTime = -1;
+		bool fxDone = false;
 		bool victimReleased = false;
 		bool paired = false;
 		bool madeEssential = false;
@@ -65,6 +68,14 @@ namespace {
 	void ClearKillMove(RE::Actor* a)
 	{
 		if (a) a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kIsInKillMove);
+	}
+
+	// 페어 모션의 공격 데이터/표시가 남으면 다음 일반 타격에 영향을 줄 수 있다
+	void ClearAttackLeftovers(RE::PlayerCharacter* pc)
+	{
+		ClearKillMove(pc);
+		if (pc->IsAttacking()) return;  // 진행 중인 공격 데이터는 건드리지 않음
+		if (auto* process = pc->GetActorRuntimeData().currentProcess; process && process->high) process->high->attackData.reset();
 	}
 
 	bool g_ghost = false;
@@ -123,6 +134,24 @@ namespace {
 	}
 
 	RE::TESNPC* g_essentialBase = nullptr;
+	RE::TESNPC* g_invulnBase = nullptr;
+
+	// 모션 중인 NPC 를 무적 처리. 원래 무적/유령이던 대상은 건드리지 않는다
+	void SetInvulnerable(RE::Actor* a)
+	{
+		using Flag = RE::ACTOR_BASE_DATA::Flag;
+		auto* base = a->GetActorBase();
+		if (!base || base->actorData.actorBaseFlags.any(Flag::kInvulnerable, Flag::kIsGhost)) return;
+		base->actorData.actorBaseFlags.set(Flag::kInvulnerable, Flag::kIsGhost);
+		g_invulnBase = base;
+	}
+
+	void ClearInvulnerable()
+	{
+		using Flag = RE::ACTOR_BASE_DATA::Flag;
+		if (g_invulnBase) g_invulnBase->actorData.actorBaseFlags.reset(Flag::kInvulnerable, Flag::kIsGhost);
+		g_invulnBase = nullptr;
+	}
 	const char* kBlockedFile = "Data/SKSE/Plugins/HMPCombat_blocked.txt";
 
 	void SetBaseEssential(RE::Actor* a)
@@ -181,6 +210,7 @@ namespace {
 	// 페어 모션 중 엔진이 죽이려 해도 죽지 않게 임시로 essential 처리
 	void RestoreMortality(RE::Actor* victim)
 	{
+		ClearInvulnerable();
 		ClearBaseEssential();
 		if (g_crit.madeEssential && victim)
 			victim->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
@@ -217,7 +247,7 @@ namespace {
 		const float total = base * diff * mult;
 		const bool lethal = total >= Health(victim);
 		if (lethal) RestoreMortality(victim);  // 진짜 치명타일 때만 죽을 수 있게
-		fx::Stab(pc, victim);
+		rewards::OnCritical(pc);
 		const float before = Health(victim);
 		ChangeHealth(victim, -total);
 		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
@@ -440,6 +470,8 @@ namespace {
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = true;
+		if (Cfg().victimInvulnerable) SetInvulnerable(target.get());
+		diag::Begin(pc, target.get(), idle->GetFormEditorID());
 		g_motion = idle->GetFormEditorID();
 		SKSE::log::info("[diag] motion: {}", idle->GetFormEditorID());
 		if (Cfg().invulnerable) SetPlayerGhost(true);
@@ -456,6 +488,7 @@ namespace {
 	{
 		if (g_crit.victimReleased) return;
 		g_crit.victimReleased = true;
+		ClearInvulnerable();  // 넘어지는 NPC 는 무적이 아니다
 		if (!victim || victim->IsDead()) return;
 		SKSE::log::info("[diag] health at finish {:.1f}", Health(victim));
 		if (g_crit.hitTime >= 0 && Health(victim) <= 0.0f) {
@@ -527,7 +560,7 @@ namespace {
 
 		if (g_ghost && !g_crit.active && (g_ghostLeft -= dt) <= 0) {
 			SetPlayerGhost(false);
-			ClearKillMove(pc);
+			ClearAttackLeftovers(pc);
 		}
 
 		if (g_retry > 0 && (g_retry -= dt) <= 0) TryCritical(pc);
@@ -537,17 +570,33 @@ namespace {
 		// 데미지를 주기 전에 죽었다면 모션이 직접 죽인 것: 다음부터 제외
 		if (auto v = g_crit.victim.get(); v && v->IsDead() && g_crit.hitTime < 0 && !g_motion.empty()) {
 			SKSE::log::warn("[diag] instant death by motion {}, blocking it", g_motion);
+			if (!Cfg().killDiag) {
 			std::ofstream(kBlockedFile, std::ios::app) << g_motion << '\n';
 			for (auto& pool : g_pool)
 				std::erase_if(pool, [&](RE::TESIdleForm* f) { return g_motion == f->GetFormEditorID(); });
+			}
 			g_motion.clear();
+			// 이미 죽었으므로 바로 정리하고 끝낸다
+			RestoreMortality(v.get());
+			ClearKillMove(v.get());
+			ClearAttackLeftovers(pc);
+			SetPlayerGhost(false);
+			g_crit = {};
+			return;
 		}
 		auto victim = g_crit.victim.get();
 		const bool lost = !victim || !victim->Is3DLoaded() || pc->IsDead() || pc->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal;
 		// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
-		if (!lost && g_crit.hitTime < 0 && g_crit.time >= g_crit.stabAt) Stab(pc, victim.get());
 		const float end = g_crit.stabAt + Cfg().launchDelay.value;
-		if (lost || g_crit.time >= end) {
+		const bool finishing = lost || g_crit.time >= end;
+		// 블러/흔들림은 찌르는 순간, 데미지는 설정에 따라 그때 또는 모션 종료 시점
+		if (!lost && !g_crit.fxDone && g_crit.time >= g_crit.stabAt) {
+			g_crit.fxDone = true;
+			fx::Stab(pc, victim.get());
+		}
+		const float damageAt = Cfg().damageAtEnd ? end : g_crit.stabAt;
+		if (!lost && g_crit.hitTime < 0 && g_crit.time >= damageAt) Stab(pc, victim.get());
+		if (finishing) {
 			FinishVictim(pc, victim.get());
 			ClearKillMove(pc);
 			ClearKillMove(victim.get());
@@ -570,7 +619,10 @@ namespace {
 			fx::Parry(pc, attacker);
 			return;
 		}
-		if (attacker == pc && !g_crit.active && !blocked) fx::OnPlayerHit(pc, victim);
+		if (attacker == pc && !g_crit.active) {
+			rewards::OnMeleeHit(pc, victim, blocked);
+			if (!blocked) fx::OnPlayerHit(pc, victim);
+		}
 	}
 
 	// 패링 성공 처리, 강공격 추가 데미지, 처리 중 무적
@@ -582,6 +634,7 @@ namespace {
 			const auto h = g_parried;
 			std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == h; });
 			g_groggy.push_back({ h, Cfg().groggy.value, 0.1f, {}, 0, false });
+			rewards::OnParry(pc);
 			Msg("패링!");
 		}
 		g_parried = {};
@@ -594,7 +647,14 @@ namespace {
 	struct HitSink : RE::BSTEventSink<RE::TESHitEvent> {
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
 		{
-			if (e && e->target && e->cause && !e->projectile) {
+			if (e && e->target && e->cause && e->projectile) {
+				auto* shooter = e->cause->As<RE::Actor>();
+				auto* pc = RE::PlayerCharacter::GetSingleton();
+				if (shooter && pc && shooter != pc && e->target->As<RE::Actor>() == pc) {
+					std::scoped_lock l(g_lock);
+					rewards::OnProjectile(pc, shooter, e->source);
+				}
+			} else if (e && e->target && e->cause) {
 				auto* victim = e->target->As<RE::Actor>();
 				auto* attacker = e->cause->As<RE::Actor>();
 				if (victim && attacker && victim != attacker) {
@@ -675,6 +735,8 @@ namespace {
 			std::scoped_lock l(g_lock);
 			ApplyPending(self);
 			fx::Update(self);
+			diag::Update(dt);
+			rewards::Update(self, dt, g_crit.active);
 			if (std::exchange(g_attackPressed, false) && dt > 0 && g_retry <= 0) {
 				g_retries = 0;
 				TryCritical(self);
@@ -763,6 +825,8 @@ void InstallHooks()
 	AnimHook<1>::original = pcAnim.write_vfunc(0x1, AnimHook<1>::thunk);
 	FindIdles();
 	fx::Init();
+	rewards::Init();
+	diag::Install();
 }
 
 void Reset()
@@ -774,6 +838,9 @@ void Reset()
 	g_cooldown.clear();
 	g_blockTime = g_whiff = g_retry = 0;
 	fx::Reset();
+	ClearInvulnerable();
+	ClearBaseEssential();
+	rewards::Reset();
 	SetPlayerGhost(false);
 	g_swallow = false;
 	g_wasBlocking = g_windowOpen = g_attackPressed = false;
@@ -788,6 +855,9 @@ void ReleaseAll()
 		if (g.started) EndGroggyAnim(g.actor.get().get());
 	g_groggy.clear();
 	fx::Reset();
+	ClearInvulnerable();
+	ClearBaseEssential();
+	rewards::Reset();
 	SetPlayerGhost(false);
 	for (auto& r : g_recover) EndRecover(r);
 	g_recover.clear();
