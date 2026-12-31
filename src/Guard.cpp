@@ -15,8 +15,8 @@ namespace {
 	};
 	std::recursive_mutex g_lock;
 	std::vector<Track> g_tracks;
-	float g_sane = 0;  // 마지막 정상 타격의 피해량
-	RE::FormID g_saneWeapon = 0;
+	// 대상별 직전 정상 타격: (피해량, 무기). 방어도가 다른 대상의 값을 섞지 않는다
+	std::map<RE::FormID, std::pair<float, RE::FormID>> g_sane;
 
 	RE::FormID WeaponID()
 	{
@@ -90,8 +90,7 @@ void Reset()
 {
 	std::scoped_lock l(g_lock);
 	g_tracks.clear();
-	g_sane = 0;
-	g_saneWeapon = 0;
+	g_sane.clear();
 }
 
 void Allow(RE::Actor* victim)
@@ -109,10 +108,11 @@ void OnMeleeHit(RE::Actor* victim, bool reference)
 	}
 }
 
-float ReferenceDamage()
+float ReferenceDamage(RE::Actor* victim)
 {
 	std::scoped_lock l(g_lock);
-	return g_saneWeapon == WeaponID() ? g_sane : 0.0f;
+	const auto it = g_sane.find(victim->GetFormID());
+	return it != g_sane.end() && it->second.second == WeaponID() ? it->second.first : 0.0f;
 }
 
 bool BlockKill(RE::Actor* victim, RE::Actor* attacker)
@@ -147,8 +147,7 @@ void Update(RE::PlayerCharacter* pc, float dt)
 		if (Settings::Get().damageGuard && Abnormal(a.get(), drop))
 			Correct(a.get(), t, "hit");
 		else if (t.reference && drop >= 2.0f) {
-			g_sane = drop;
-			g_saneWeapon = WeaponID();
+			g_sane[t.id] = { drop, WeaponID() };
 		}
 		t.hit = 0;
 	}

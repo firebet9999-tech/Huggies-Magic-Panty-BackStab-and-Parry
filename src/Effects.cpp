@@ -45,7 +45,7 @@ namespace {
 		if (!g_slowed && std::fabs(TimeTarget() - 1.0f) > 0.01f) return;
 		g_slowed = true;
 		g_slowEnd = Clock::now() + Seconds(seconds);
-		SetTime(0.05f);
+		SetTime(Cfg().hitStopScale.value);
 	}
 
 	void CameraShake(const RE::NiPoint3& pos, float strength, float seconds)
@@ -193,7 +193,7 @@ void Reset()
 
 void OnPlayerHit(RE::PlayerCharacter* pc, RE::Actor* victim)
 {
-	if (!Cfg().hitEffects) return;
+	if (!Cfg().hitEffects || !victim || victim->IsDead()) return;  // 시체를 때리면 물리가 튄다
 	const auto now = Clock::now();
 	if (now - g_lastHit < Seconds(0.15f)) return;  // 한 타격에 이벤트가 여러 번 온다
 	g_lastHit = now;

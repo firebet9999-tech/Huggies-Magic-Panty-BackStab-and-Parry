@@ -4,8 +4,6 @@
 
 namespace rewards {
 namespace {
-	RE::TESEffectShader* g_healShader = nullptr;
-	RE::BGSArtObject* g_healArt = nullptr;
 
 	// 휘두름 추적 (헛스윙 판정)
 	bool g_swing = false, g_power = false, g_hit = false;
@@ -31,20 +29,12 @@ namespace {
 		reinterpret_cast<Fn>(vtbl[0x06])(owner, 2u, av, delta);
 	}
 
-	void Glow(RE::Actor* a)
-	{
-		if (!Cfg().rewardEffect) return;
-		if (g_healShader) a->ApplyEffectShader(g_healShader, 1.0f);
-		if (g_healArt) a->ApplyArtObject(g_healArt, 1.0f);
-	}
-
 	void Heal(RE::PlayerCharacter* pc, float flat, float percent)
 	{
 		if (pc->IsDead()) return;
 		const float amount = flat + pc->AsActorValueOwner()->GetPermanentActorValue(RE::ActorValue::kHealth) * percent / 100.0f;
 		if (amount <= 0) return;
 		Change(pc, RE::ActorValue::kHealth, amount);
-		Glow(pc);
 	}
 
 	bool PowerAttacking(RE::PlayerCharacter* pc)
@@ -103,24 +93,7 @@ namespace {
 	}
 }
 
-void Init()
-{
-	// 바닐라 회복 마법(Fast Healing, 없으면 Healing)의 연출을 그대로 사용
-	g_healShader = nullptr;
-	g_healArt = nullptr;
-	for (RE::FormID id : { 0x00012FD2u, 0x00012FCCu }) {
-		auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(id);
-		if (!spell) continue;
-		for (auto* e : spell->effects) {
-			auto* base = e ? e->baseEffect : nullptr;
-			if (!base) continue;
-			if (!g_healShader) g_healShader = base->data.effectShader;
-			if (!g_healArt) g_healArt = base->data.hitEffectArt;
-		}
-		if (g_healShader || g_healArt) break;
-	}
-	SKSE::log::info("[diag] heal visuals: shader={} art={}", g_healShader != nullptr, g_healArt != nullptr);
-}
+void Init() {}
 
 void Reset()
 {
@@ -156,7 +129,6 @@ void OnMeleeHit(RE::PlayerCharacter* pc, RE::Actor* victim, bool blocked)
 	// 약공격이 실제로 들어갔을 때만, 휘두름 한 번에 한 번
 	if (first && !blocked && !PowerAttacking(pc) && Cfg().hitStamina.value > 0) {
 		Change(pc, RE::ActorValue::kStamina, Cfg().hitStamina.value);
-		Glow(pc);
 	}
 }
 
