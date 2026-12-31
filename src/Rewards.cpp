@@ -4,7 +4,8 @@
 
 namespace rewards {
 namespace {
-	RE::TESEffectShader* g_vampire = nullptr;
+	RE::TESEffectShader* g_red = nullptr;
+	RE::TESEffectShader* g_green = nullptr;
 
 	// 휘두름 추적 (헛스윙 판정)
 	bool g_swing = false, g_power = false, g_hit = false;
@@ -53,13 +54,13 @@ namespace {
 		if (Cfg().rewardEffect && shader) a->ApplyEffectShader(shader, 0.6f);
 	}
 
-	void Heal(RE::PlayerCharacter* pc, float flat, float percent, bool showEffect)
+	void Heal(RE::PlayerCharacter* pc, float flat, float percent)
 	{
 		if (pc->IsDead()) return;
 		const float amount = flat + pc->AsActorValueOwner()->GetPermanentActorValue(RE::ActorValue::kHealth) * percent / 100.0f;
 		if (amount <= 0) return;
 		Change(pc, RE::ActorValue::kHealth, amount);
-		if (showEffect) Glow(pc, g_vampire);
+		Glow(pc, g_red);
 	}
 
 	bool PowerAttacking(RE::PlayerCharacter* pc)
@@ -120,19 +121,16 @@ namespace {
 
 void Init()
 {
-	// Vampiric Drain의 효과 셰이더를 우선 복제한다. 셰이더가 없는 환경에서는
-	// Oakflesh 셰이더를 사용하되 흡혈 느낌의 진홍-자주색으로 틴트한다.
-	g_vampire = nullptr;
-	auto* vampiricDrain = RE::TESForm::LookupByID<RE::SpellItem>(0x000B8780);
-	auto* effect = vampiricDrain && !vampiricDrain->effects.empty() && vampiricDrain->effects[0] ? vampiricDrain->effects[0]->baseEffect : nullptr;
+	// 바닐라 Oakflesh 의 막 셰이더를 복제해 색만 바꾼다
+	g_red = g_green = nullptr;
+	auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(0x0005AD5C);
+	auto* effect = spell && !spell->effects.empty() && spell->effects[0] ? spell->effects[0]->baseEffect : nullptr;
 	auto* source = effect ? (effect->data.effectShader ? effect->data.effectShader : effect->data.enchantShader) : nullptr;
-	if (!source) {
-		auto* fallbackSpell = RE::TESForm::LookupByID<RE::SpellItem>(0x0005AD5C);
-		auto* fallbackEffect = fallbackSpell && !fallbackSpell->effects.empty() && fallbackSpell->effects[0] ? fallbackSpell->effects[0]->baseEffect : nullptr;
-		source = fallbackEffect ? (fallbackEffect->data.effectShader ? fallbackEffect->data.effectShader : fallbackEffect->data.enchantShader) : nullptr;
+	if (source) {
+		g_red = MakeShader(source, 200, 25, 25);
+		g_green = MakeShader(source, 30, 200, 60);
 	}
-	if (source) g_vampire = MakeShader(source, 125, 18, 75);
-	SKSE::log::info("[diag] vampiric reward shader: {} (drain source={})", g_vampire != nullptr, effect != nullptr);
+	SKSE::log::info("[diag] reward shaders: {}", g_red && g_green);
 }
 
 void Reset()
@@ -169,12 +167,12 @@ void OnMeleeHit(RE::PlayerCharacter* pc, RE::Actor* victim, bool blocked)
 	// 약공격이 실제로 들어갔을 때만, 휘두름 한 번에 한 번
 	if (first && !blocked && !PowerAttacking(pc) && Cfg().hitStamina.value > 0) {
 		Change(pc, RE::ActorValue::kStamina, Cfg().hitStamina.value);
-		Glow(pc, g_vampire);
+		Glow(pc, g_green);
 	}
 }
 
-void OnParry(RE::PlayerCharacter* pc) { Heal(pc, Cfg().parryHeal.value, Cfg().parryHealPct.value, true); }
-void OnCritical(RE::PlayerCharacter* pc) { Heal(pc, Cfg().critHeal.value, Cfg().critHealPct.value, true); }
+void OnParry(RE::PlayerCharacter* pc) { Heal(pc, Cfg().parryHeal.value, Cfg().parryHealPct.value); }
+void OnCritical(RE::PlayerCharacter* pc) { Heal(pc, Cfg().critHeal.value, Cfg().critHealPct.value); }
 
 void OnProjectile(RE::PlayerCharacter* pc, RE::Actor* shooter, RE::FormID source)
 {

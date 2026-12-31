@@ -2,6 +2,7 @@
 #include "Combat.h"
 #include "Core.h"
 #include "Diag.h"
+#include "Guard.h"
 #include "Effects.h"
 #include "Rewards.h"
 #include "Settings.h"
@@ -39,7 +40,6 @@ namespace {
 	int g_retries = 0;
 	bool g_wasBlocking = false, g_windowOpen = false;
 	bool g_attackPressed = false;
-	bool g_clearAttackPending = false;
 	float g_lastHealth = 0, g_critHealth = 0;
 	RE::ActorHandle g_parried;
 
@@ -72,27 +72,11 @@ namespace {
 	}
 
 	// 페어 모션의 공격 데이터/표시가 남으면 다음 일반 타격에 영향을 줄 수 있다
-	bool ClearAttackLeftovers(RE::PlayerCharacter* pc)
+	void ClearAttackLeftovers(RE::PlayerCharacter* pc)
 	{
-		if (!pc) return false;
 		ClearKillMove(pc);
-		if (pc->IsAttacking()) return false;  // 실제 새 공격이 진행 중이면 건드리지 않음
-		if (auto* process = pc->GetActorRuntimeData().currentProcess; process && process->high) {
-			process->high->attackData.reset();
-			return true;
-		}
-		return false;
-	}
-
-	void RequestClearAttackLeftovers(RE::PlayerCharacter* pc)
-	{
-		g_clearAttackPending = true;
-		if (ClearAttackLeftovers(pc)) {
-			g_clearAttackPending = false;
-			if (Cfg().debug) SKSE::log::info("[diag] paired attackData cleared");
-		} else if (Cfg().debug) {
-			SKSE::log::info("[diag] paired attackData cleanup deferred (player still attacking)");
-		}
+		if (pc->IsAttacking()) return;  // 진행 중인 공격 데이터는 건드리지 않음
+		if (auto* process = pc->GetActorRuntimeData().currentProcess; process && process->high) process->high->attackData.reset();
 	}
 
 	bool g_ghost = false;
@@ -265,11 +249,11 @@ namespace {
 		const bool lethal = total >= Health(victim);
 		if (lethal) RestoreMortality(victim);  // 진짜 치명타일 때만 죽을 수 있게
 		rewards::OnCritical(pc);
+		guard::Allow(victim);
 		const float before = Health(victim);
 		ChangeHealth(victim, -total);
 		SKSE::log::info("[diag] health {:.1f} -> {:.1f}", before, Health(victim));
 		if (Health(victim) <= 0.0f && !victim->IsDead() && !victim->IsEssential()) {
-			diag::EndProtection();  // 모션 중 KillImpl 차단을 해제한 뒤 정식 치명타 처리
 			victim->KillImpl(pc, total, true, true);
 			SKSE::log::info("[diag] lethal: dead={}", victim->IsDead());
 		}
@@ -513,7 +497,6 @@ namespace {
 			// 모션 중에는 처치가 보류될 수 있으므로 한 번 더
 			ClearKillMove(victim);
 			RestoreMortality(victim);
-			diag::EndProtection();
 			victim->KillImpl(pc, 0.0f, true, true);
 			SKSE::log::info("[diag] lethal at finish: dead={}", victim->IsDead());
 			return;
@@ -579,15 +562,7 @@ namespace {
 
 		if (g_ghost && !g_crit.active && (g_ghostLeft -= dt) <= 0) {
 			SetPlayerGhost(false);
-			RequestClearAttackLeftovers(pc);
-		}
-		// 이전 프레임에 플레이어가 아직 공격 중이라 정리하지 못했다면,
-		// 공격 상태가 끝나는 첫 프레임에 다시 정리한다. 한 번 실패했다고 버리지 않는다.
-		if (g_clearAttackPending && !pc->IsAttacking()) {
-			if (ClearAttackLeftovers(pc)) {
-				g_clearAttackPending = false;
-				if (Cfg().debug) SKSE::log::info("[diag] deferred paired attackData cleared");
-			}
+			ClearAttackLeftovers(pc);
 		}
 
 		if (g_retry > 0 && (g_retry -= dt) <= 0) TryCritical(pc);
@@ -606,7 +581,7 @@ namespace {
 			// 이미 죽었으므로 바로 정리하고 끝낸다
 			RestoreMortality(v.get());
 			ClearKillMove(v.get());
-			RequestClearAttackLeftovers(pc);
+			ClearAttackLeftovers(pc);
 			SetPlayerGhost(false);
 			g_crit = {};
 			return;
@@ -616,16 +591,19 @@ namespace {
 		// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
 		const float end = g_crit.stabAt + Cfg().launchDelay.value;
 		const bool finishing = lost || g_crit.time >= end;
-		// 데미지와 타격 효과는 시간 추정이 아닌 플레이어 애니메이션 HitFrame에서 처리한다.
-		// HitFrame이 오지 않은 모션은 임의로 데미지를 발생시키지 않는다.
+		// 블러/흔들림은 찌르는 순간, 데미지는 설정에 따라 그때 또는 모션 종료 시점
+		if (!lost && !g_crit.fxDone && g_crit.time >= g_crit.stabAt) {
+			g_crit.fxDone = true;
+			fx::Stab(pc, victim.get());
+		}
+		const float damageAt = Cfg().damageAtEnd ? end : g_crit.stabAt;
+		if (!lost && g_crit.hitTime < 0 && g_crit.time >= damageAt) Stab(pc, victim.get());
 		if (finishing) {
-			diag::EndProtection();
 			FinishVictim(pc, victim.get());
 			ClearKillMove(pc);
 			ClearKillMove(victim.get());
 			RestoreMortality(victim.get());
 			g_ghostLeft = Cfg().ghostExtra.value;  // 플레이어 모션이 끝날 때까지 유지
-			RequestClearAttackLeftovers(pc);  // 페어 모션에서 남은 공격 데이터 정리 예약
 			g_crit = {};
 		}
 	}
@@ -645,6 +623,7 @@ namespace {
 		}
 		if (attacker == pc && !g_crit.active) {
 			rewards::OnMeleeHit(pc, victim, blocked);
+			guard::OnMeleeHit(victim);
 			if (!blocked) fx::OnPlayerHit(pc, victim);
 		}
 	}
@@ -760,6 +739,7 @@ namespace {
 			ApplyPending(self);
 			fx::Update(self);
 			diag::Update(dt);
+			guard::Update(self, dt);
 			rewards::Update(self, dt, g_crit.active);
 			if (std::exchange(g_attackPressed, false) && dt > 0 && g_retry <= 0) {
 				g_retries = 0;
@@ -778,22 +758,12 @@ namespace {
 		{
 			if (event && event->holder) {
 				std::scoped_lock l(g_lock);
-				const auto tag = Lower(event->tag.c_str());
-				auto* pc = RE::PlayerCharacter::GetSingleton();
-				if (g_crit.active && g_crit.paired && event->holder == pc && tag == "hitframe" && g_crit.hitTime < 0.0f) {
-					auto victim = g_crit.victim.get();
-					if (victim && !victim->IsDead() && victim->Is3DLoaded()) {
-						g_crit.fxDone = true;
-						fx::Stab(pc, victim.get());
-						Stab(pc, victim.get());  // 기존 HitData/난이도/방어도/배율 계산
-						if (Cfg().debug) SKSE::log::info("[combat] HitFrame damage applied motion={}", g_motion);
-					}
-				}
 				const bool recovering = std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor.get().get() == event->holder; });
-				if ((recovering || (g_crit.active && g_crit.paired)) && tag == "killactor") {
+				if ((recovering || (g_crit.active && g_crit.paired)) && Lower(event->tag.c_str()) == "killactor") {
 					auto victim = g_crit.victim.get();
-					if (recovering || event->holder == victim.get() || event->holder == pc) {
-						if (Cfg().debug) SKSE::log::info("observed KillActor; KillImpl guard remains active");
+					if (recovering || event->holder == victim.get() || event->holder == RE::PlayerCharacter::GetSingleton()) {
+						if (Cfg().debug) SKSE::log::info("blocked KillActor");
+						return RE::BSEventNotifyControl::kContinue;
 					}
 				}
 			}
@@ -843,6 +813,14 @@ namespace {
 	}
 }
 
+bool IsProtected(RE::Actor* a)
+{
+	std::scoped_lock l(g_lock);
+	const auto handle = a->GetHandle();
+	if (g_crit.active && g_crit.victim == handle) return true;
+	return std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor == handle; });
+}
+
 void InstallHooks()
 {
 	REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
@@ -867,7 +845,6 @@ void Reset()
 {
 	std::scoped_lock l(g_lock);
 	g_crit = {};
-	g_clearAttackPending = false;
 	g_recover.clear();
 	g_groggy.clear();
 	g_cooldown.clear();
@@ -876,6 +853,7 @@ void Reset()
 	ClearInvulnerable();
 	ClearBaseEssential();
 	rewards::Reset();
+	guard::Reset();
 	SetPlayerGhost(false);
 	g_swallow = false;
 	g_wasBlocking = g_windowOpen = g_attackPressed = false;
@@ -893,6 +871,7 @@ void ReleaseAll()
 	ClearInvulnerable();
 	ClearBaseEssential();
 	rewards::Reset();
+	guard::Reset();
 	SetPlayerGhost(false);
 	for (auto& r : g_recover) EndRecover(r);
 	g_recover.clear();
