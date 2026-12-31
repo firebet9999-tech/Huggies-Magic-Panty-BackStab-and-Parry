@@ -14,7 +14,7 @@ struct Settings {
 	Float range{ "Critical", "fRange", "발동 거리", 140.f, 80.f, 200.f };
 	Float behindCone{ "Critical", "fBehindCone", "등 뒤 판정 각도", 100.f, 30.f, 180.f };
 	Float riposteRange{ "Critical", "fRiposteRange", "앞잡 발동 거리", 230.f, 100.f, 400.f };
-	Float getUpCut{ "Critical", "fGetUpCutAfter", "일어나기 시작 후 모션 끊기(초, 0=끔)", 3.3f, 0.f, 4.f };
+	Float getUpCut{ "Critical", "fGetUpCutAfter", "일어나는 모션 재생 시간(초, 0=끝까지)", 3.8f, 0.f, 6.f };
 	Float ghostExtra{ "Critical", "fInvulnerableExtra", "타격 종료 후 추가 무적(초)", 1.5f, 0.f, 4.f };
 	Float frontCone{ "Critical", "fFrontCone", "앞잡 정면 판정 각도", 220.f, 30.f, 360.f };
 	Float dist1H{ "Critical", "fDistance1H", "맞춤 거리: 한손", 80.f, 40.f, 150.f };
@@ -31,7 +31,6 @@ struct Settings {
 	Float idle1H{ "Paired", "iIdle1H", "한손 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
 	Float idle2HM{ "Paired", "iIdle2HM", "양손검 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
 	Float idle2HW{ "Paired", "iIdle2HW", "도끼/해머 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
-	Float launchDelay{ "Paired", "fLaunchDelay", "타격 후 날리기까지(초)", 1.2f, 0.f, 4.f };
 	Float launchForce{ "Paired", "fLaunchForce", "앞잡: 땅에 내려찍는 힘", 4.f, 0.f, 30.f };
 
 	Float parryHeal{ "Reward", "fParryHeal", "패링 성공 체력 회복(수치)", 10.f, 0.f, 200.f };
@@ -49,8 +48,11 @@ struct Settings {
 	Float playerRecovery{ "Critical", "fPlayerRecovery", "마무리 후 플레이어 여운(초)", 0.6f, 0.f, 3.f };
 	Float blockStamina{ "Reward", "fBlockStamina", "방어 성공 시 방어자 스태미나 소모", 15.f, 0.f, 100.f };
 	Float hitStopScale{ "Effects", "fHitStopScale", "히트스톱 중 시간 배율(1에 가까울수록 약함)", 0.25f, 0.05f, 1.f };
+	Float motionPercent{ "Paired", "fMotionPercent", "킬무브 재생 후 종료 지점(%)", 95.f, 40.f, 100.f };
+	Float slamBack{ "Paired", "fSlamBack", "앞잡: 뒤로 밀려나는 정도(0 = 수직)", 100.f, 0.f, 300.f };
+	Float groggyAnimDelay{ "Parry", "fGroggyAnimDelay", "패링 후 비틀거림 시작 지연(초)", 0.6f, 0.f, 2.f };
 	Float backstabForce{ "Paired", "fBackstabForce", "뒤잡: 쓰러뜨리는 힘", 0.f, 0.f, 3.f };
-	Float getUpDelay{ "Critical", "fGetUpDelay", "쓰러진 뒤 일어나기까지(초)", 2.5f, 0.5f, 10.f };
+	Float getUpDelay{ "Critical", "fGetUpDelay", "일어나기 요청 시점(초)", 1.2f, 0.1f, 10.f };
 
 	Float parryWindow{ "Parry", "fParryWindow", "패링 인정 시간(초)", 0.3f, 0.05f, 1.f };
 	Float parryCooldown{ "Parry", "fWhiffCooldown", "패링 실패 후 대기(초)", 0.5f, 0.f, 3.f };
@@ -120,9 +122,9 @@ struct Settings {
 	{
 		for (auto* p : { &backstabMult, &riposteMult, &range, &behindCone, &frontCone, &dist1H, &distDagger, &dist2H,
 				 &cooldown, &parryWindow, &parryCooldown, &groggy,
-				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchDelay, &launchForce, &getUpDelay, &backstabForce, &riposteRange, &ghostExtra, &getUpCut,
+				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchForce, &getUpDelay, &backstabForce, &riposteRange, &ghostExtra, &getUpCut,
 				 &parrySize, &parryCount, &parryVolume, &killChancePlayer, &killChanceNPC, &blurIndex, &blurStrength, &blurSeconds, &stabShake, &shakeSeconds,
-				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle, &playerRecovery, &blockStamina, &hitStopScale }) f(*p);
+				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle, &playerRecovery, &blockStamina, &hitStopScale, &motionPercent, &slamBack, &groggyAnimDelay }) f(*p);
 		for (auto& row : weapon)
 			for (auto& v : row) f(v);
 	}

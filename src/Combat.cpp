@@ -23,13 +23,14 @@ namespace {
 		bool paired = false;
 		bool madeEssential = false;
 		bool confirmed = false;  // 게임이 실제로 킬무브 상태에 들어갔는지
+		float endAt = 0, length = 0;
 		float stabAt = 0;
 	};
 	struct Timed { RE::ActorHandle actor; float left; };
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; float restagger = 1.2f; };
 
 	// 날려진 NPC: 일어난 뒤까지 KillActor 차단 + 임시 essential
-	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; bool sheathed = false, redrawn = false; bool paralyzed = false; };
+	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; bool sheathed = false, redrawn = false; };
 	std::vector<Recover> g_recover;
 
 	std::recursive_mutex g_lock;
@@ -188,6 +189,19 @@ namespace {
 		return out;
 	}
 
+	// 바닐라 페어 애니메이션 길이(초). 원본 hkx 에서 읽은 값
+	float MotionLength(const RE::TESIdleForm* idle)
+	{
+		static constexpr std::pair<const char*, float> table[] = {
+			{ "killmovebackstab", 3.17f }, { "killmovedualwielda", 2.50f }, { "killmoveshorta", 1.83f }, { "killmoveshortb", 2.67f },
+			{ "killmoveshortc", 1.17f }, { "killmoveshortd", 2.10f }, { "sneakkillbacka", 2.50f }, { "2hmkillmovestaba", 2.50f }
+		};
+		const auto name = Lower(const_cast<RE::TESIdleForm*>(idle)->GetFormEditorID());
+		for (const auto& [key, seconds] : table)
+			if (name.ends_with(key)) return seconds;
+		return 2.5f;
+	}
+
 	// 이 상황에서 쓸 수 있는 모션 목록
 	std::vector<RE::TESIdleForm*> Candidates(RE::TESObjectWEAP* w, Kind kind)
 	{
@@ -308,20 +322,8 @@ namespace {
 			SKSE::log::warn("parry shader not found");
 	}
 
-	void SetParalyzed(RE::Actor* a, bool on)
-	{
-		auto& bits = a->GetActorRuntimeData().boolBits;
-		if (on)
-			bits.set(RE::Actor::BOOL_BITS::kParalyzed);
-		else
-			bits.reset(RE::Actor::BOOL_BITS::kParalyzed);
-		a->AsActorValueOwner()->SetBaseActorValue(RE::ActorValue::kParalysis, on ? 1.0f : 0.0f);
-	}
-
 	void EndRecover(const Recover& r)
 	{
-		if (r.paralyzed)
-			if (auto p = r.actor.get()) SetParalyzed(p.get(), false);
 		if (r.madeEssential) ClearBaseEssential();
 		auto a = r.actor.get();
 		if (a && r.madeEssential) a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
@@ -334,11 +336,6 @@ namespace {
 			if (!a || a->IsDead() || !a->Is3DLoaded()) { EndRecover(r); return true; }
 			r.time += dt;
 			if (r.nextGetUp < 0) r.nextGetUp = Cfg().getUpDelay.value;
-			// 쓰러진 순간부터 설정 시간까지는 엔진이 먼저 일으키지 못하게 마비 유지
-			if (r.paralyzed && r.time >= Cfg().getUpDelay.value) {
-				SetParalyzed(a.get(), false);
-				r.paralyzed = false;
-			}
 			ClearKillMove(a.get());
 			if (r.madeEssential && r.time > 1.0f) {
 				EndRecover(r);
@@ -359,7 +356,7 @@ namespace {
 			}
 			if (knock != RE::KNOCK_STATE_ENUM::kNormal) {
 				r.stood = 0;
-				if (!r.paralyzed && !rising && r.time >= r.nextGetUp) {  // 일어나는 중에는 다시 요청하지 않음  // 일어설 때까지 반복 요청
+				if (!rising && r.time >= r.nextGetUp) {  // 일어나는 중에는 다시 요청하지 않음  // 일어설 때까지 반복 요청
 					a->NotifyAnimationGraph("GetUpBegin");
 					r.nextGetUp = r.time + 1.0f;  // 잦은 요청은 몸이 떨리는 원인
 				}
@@ -506,6 +503,9 @@ namespace {
 				pc->IsInKillMove(), target->IsInKillMove(), pc->IsAttacking(), pc->IsSneaking(), victimPos.z - pcPos.z);
 			pc->NotifyAnimationGraph("attackStop");
 			pc->NotifyAnimationGraph("recoilStop");
+			pc->NotifyAnimationGraph("staggerStop");
+			target->NotifyAnimationGraph("recoilStop");
+			target->NotifyAnimationGraph("staggerStop");
 			auto* first = idle;
 			for (auto* other : Candidates(weapon, kind)) {
 				if (other == first) continue;
@@ -523,9 +523,9 @@ namespace {
 			Place(target.get(), victimPos, heading);
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
 			// 일반 공격/기상 동작에서 빠져나올 시간을 두고 다시 시도
-			if (g_retries < 15) {
+			if (g_retries < 60) {
 				++g_retries;
-				g_retry = 0.1f;
+				g_retry = 0.02f;  // 가능해지는 첫 순간에 실행
 				return true;
 			}
 			if (kind == Kind::kRiposte) StartGroggyAnim(target.get());
@@ -543,6 +543,10 @@ namespace {
 		const int cat = Category(weapon);
 		g_crit.stabAt = cat == 1 ? Cfg().stabTime2HM.value.load() : cat == 2 ? Cfg().stabTime2HW.value.load() : Cfg().stabTime.value.load();
 		g_crit.madeEssential = madeEssential;
+		g_crit.length = MotionLength(idle);
+		g_crit.endAt = g_crit.length * Cfg().motionPercent.value / 100.0f;
+		g_crit.stabAt = std::min(g_crit.stabAt, g_crit.endAt - 0.1f);  // 짧은 모션에서도 타격은 종료 전
+		SKSE::log::info("[diag] retries={} length={:.2f} end={:.2f}", g_retries, g_crit.length, g_crit.endAt);
 		// 처리 중에는 그로기 타이머에서 제외
 		std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == g_crit.victim; });
 		return true;
@@ -570,11 +574,15 @@ namespace {
 			Recover r{ g_crit.victim };
 			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			// 머리 위에서 밀어 땅에 내려 박는다
+			// 공격자 쪽 위에서 밀면 뒤로 조금 밀려나며 바닥에 박힌다 (뒤잡은 제자리)
 			auto source = victim->GetPosition();
-			source.z += 180.0f;
+			if (g_crit.kind == Kind::kRiposte) {
+				const auto back = core::Forward(pc->data.angle.z);
+				source.x -= back.x * Cfg().slamBack.value;
+				source.y -= back.y * Cfg().slamBack.value;
+			}
+			source.z += 150.0f;
 			process->KnockExplosion(victim, source, force);
-			SetParalyzed(victim, true);
-			r.paralyzed = true;
 			g_recover.push_back(r);
 		}
 		g_cooldown.push_back({ g_crit.victim, Cfg().cooldown.value });
@@ -620,7 +628,6 @@ namespace {
 				a->NotifyAnimationGraph("staggerStop");
 				StartGroggyAnim(a.get());
 				g.started = true;
-				ShowGroggy(a.get(), g.left);
 				g.pos = a->GetPosition();
 				g.heading = a->data.angle.z;
 				return false;
@@ -671,7 +678,7 @@ namespace {
 		}
 		auto victim = g_crit.victim.get();
 		if (victim && (pc->IsInKillMove() || victim->IsInKillMove())) g_crit.confirmed = true;
-		if (victim && !g_crit.confirmed && g_crit.time > 0.6f) {
+		if (victim && !g_crit.confirmed && g_crit.time > 0.2f) {
 			SKSE::log::warn("[diag] paired motion did not play, cancelled");
 			RestoreMortality(victim.get());
 			SetPlayerGhost(false);
@@ -680,7 +687,7 @@ namespace {
 		}
 		const bool lost = !victim || !victim->Is3DLoaded() || pc->IsDead() || pc->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal;
 		// 위치 동기화는 엔진이 담당하므로 고정하지 않는다
-		const float end = g_crit.stabAt + Cfg().launchDelay.value;
+		const float end = g_crit.endAt;
 		const bool finishing = lost || g_crit.time >= end;
 		// 블러/흔들림은 찌르는 순간, 데미지는 설정에 따라 그때 또는 모션 종료 시점
 		if (!lost && !g_crit.fxDone && g_crit.time >= g_crit.stabAt) {
@@ -695,7 +702,7 @@ namespace {
 			ClearKillMove(victim.get());
 			RestoreMortality(victim.get());
 			g_ghostLeft = Cfg().ghostExtra.value;  // 플레이어 모션이 끝날 때까지 유지
-			g_moveLock = Cfg().playerRecovery.value;
+			g_moveLock = std::max(0.0f, g_crit.length - g_crit.endAt) + Cfg().playerRecovery.value;  // 플레이어는 끝까지
 			g_crit = {};
 		}
 	}
@@ -751,7 +758,12 @@ namespace {
 			if (!pc->IsDead() && g_lastHealth > health) ChangeHealth(pc, g_lastHealth - health);
 			const auto h = g_parried;
 			std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == h; });
-			g_groggy.push_back({ h, Cfg().groggy.value, 0.0f, {}, 0, false });
+			g_groggy.push_back({ h, Cfg().groggy.value, Cfg().groggyAnimDelay.value, {}, 0, false });
+			// 방어 반동이 남아 있으면 킬무브가 거부되므로 바로 푼다
+			pc->NotifyAnimationGraph("recoilStop");
+			pc->NotifyAnimationGraph("staggerStop");
+			pc->NotifyAnimationGraph("blockStop");
+			ShowGroggy(attacker.get(), Cfg().groggy.value + Cfg().groggyAnimDelay.value);
 			rewards::OnParry(pc);
 		}
 		g_parried = {};
