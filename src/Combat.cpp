@@ -39,6 +39,7 @@ namespace {
 	int g_retries = 0;
 	bool g_wasBlocking = false, g_windowOpen = false;
 	bool g_attackPressed = false;
+	bool g_clearAttackPending = false;
 	float g_lastHealth = 0, g_critHealth = 0;
 	RE::ActorHandle g_parried;
 
@@ -71,11 +72,27 @@ namespace {
 	}
 
 	// 페어 모션의 공격 데이터/표시가 남으면 다음 일반 타격에 영향을 줄 수 있다
-	void ClearAttackLeftovers(RE::PlayerCharacter* pc)
+	bool ClearAttackLeftovers(RE::PlayerCharacter* pc)
 	{
+		if (!pc) return false;
 		ClearKillMove(pc);
-		if (pc->IsAttacking()) return;  // 진행 중인 공격 데이터는 건드리지 않음
-		if (auto* process = pc->GetActorRuntimeData().currentProcess; process && process->high) process->high->attackData.reset();
+		if (pc->IsAttacking()) return false;  // 실제 새 공격이 진행 중이면 건드리지 않음
+		if (auto* process = pc->GetActorRuntimeData().currentProcess; process && process->high) {
+			process->high->attackData.reset();
+			return true;
+		}
+		return false;
+	}
+
+	void RequestClearAttackLeftovers(RE::PlayerCharacter* pc)
+	{
+		g_clearAttackPending = true;
+		if (ClearAttackLeftovers(pc)) {
+			g_clearAttackPending = false;
+			if (Cfg().debug) SKSE::log::info("[diag] paired attackData cleared");
+		} else if (Cfg().debug) {
+			SKSE::log::info("[diag] paired attackData cleanup deferred (player still attacking)");
+		}
 	}
 
 	bool g_ghost = false;
@@ -562,7 +579,15 @@ namespace {
 
 		if (g_ghost && !g_crit.active && (g_ghostLeft -= dt) <= 0) {
 			SetPlayerGhost(false);
-			ClearAttackLeftovers(pc);
+			RequestClearAttackLeftovers(pc);
+		}
+		// 이전 프레임에 플레이어가 아직 공격 중이라 정리하지 못했다면,
+		// 공격 상태가 끝나는 첫 프레임에 다시 정리한다. 한 번 실패했다고 버리지 않는다.
+		if (g_clearAttackPending && !pc->IsAttacking()) {
+			if (ClearAttackLeftovers(pc)) {
+				g_clearAttackPending = false;
+				if (Cfg().debug) SKSE::log::info("[diag] deferred paired attackData cleared");
+			}
 		}
 
 		if (g_retry > 0 && (g_retry -= dt) <= 0) TryCritical(pc);
@@ -581,7 +606,7 @@ namespace {
 			// 이미 죽었으므로 바로 정리하고 끝낸다
 			RestoreMortality(v.get());
 			ClearKillMove(v.get());
-			ClearAttackLeftovers(pc);
+			RequestClearAttackLeftovers(pc);
 			SetPlayerGhost(false);
 			g_crit = {};
 			return;
@@ -600,6 +625,7 @@ namespace {
 			ClearKillMove(victim.get());
 			RestoreMortality(victim.get());
 			g_ghostLeft = Cfg().ghostExtra.value;  // 플레이어 모션이 끝날 때까지 유지
+			RequestClearAttackLeftovers(pc);  // 페어 모션에서 남은 공격 데이터 정리 예약
 			g_crit = {};
 		}
 	}
@@ -841,6 +867,7 @@ void Reset()
 {
 	std::scoped_lock l(g_lock);
 	g_crit = {};
+	g_clearAttackPending = false;
 	g_recover.clear();
 	g_groggy.clear();
 	g_cooldown.clear();
