@@ -146,7 +146,7 @@ void Update(RE::PlayerCharacter* pc, float dt)
 		if (drop <= 0.5f) continue;
 		if (Settings::Get().damageGuard && Abnormal(a.get(), drop))
 			Correct(a.get(), t, "hit");
-		else if (t.reference && drop >= 2.0f) {
+		else if (t.reference && drop >= 0.1f) {
 			g_sane[t.id] = { drop, WeaponID() };
 		}
 		t.hit = 0;

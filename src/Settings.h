@@ -63,9 +63,11 @@ struct Settings {
 	Bool applyArmor{ "Damage", "bApplyArmor", "방어도 적용", true };
 	Bool victimInvulnerable{ "General", "bVictimInvulnerable", "뒤잡/앞잡 모션 중 NPC 무적", false };
 	Bool damageAtEnd{ "Damage", "bDamageAtMotionEnd", "모션이 끝날 때 데미지 적용", true };
-	Bool killDiag{ "General", "bKillDiagnostics", "즉사 원인 기록(진단)", true };
+	Bool killDiag{ "General", "bKillDiagnostics", "즉사 원인 기록(진단)", false };
 	Bool damageGuard{ "Damage", "bDamageGuard", "비정상 피해 보호", false };
-	Bool sameOrigin{ "Paired", "bAlignSameOrigin", "뒤잡/앞잡 중 위치 맞춤 (끝나면 해제)", true };
+	Bool hookInput{ "Diagnostics", "bHookInput", "[재시작] 입력 훅 (끄면 킬무브 발동 불가)", true };
+	Bool hookUpdate{ "Diagnostics", "bHookUpdate", "[재시작] 프레임 훅 (끄면 모드 대부분 정지)", true };
+	Bool hookKill{ "Diagnostics", "bHookKill", "[재시작] 사망 함수 훅 (끄면 즉사 차단 해제)", true };
 	Bool parryEffect{ "General", "bParryEffect", "패링 성공 발광/효과음", true };
 	Float parrySize{ "Effects", "fParrySparkSize", "패링 파티클 크기", 1.5f, 0.2f, 5.f };
 	Float parryCount{ "Effects", "iParrySparkCount", "패링 파티클 개수", 4.f, 0.f, 20.f };
@@ -130,7 +132,7 @@ struct Settings {
 	}
 	template <class F> void ForEachBool(F&& f)
 	{
-		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &debug, &parryEffect, &sameOrigin, &damageGuard, &killDiag, &victimInvulnerable, &damageAtEnd, &applyDifficulty, &applyArmor, &hitEffects, &missDrain, &reflect }) f(*p);
+		for (auto* p : { &backstabOn, &parryOn, &hostileOnly, &invulnerable, &debug, &parryEffect, &hookInput, &hookUpdate, &hookKill, &damageGuard, &killDiag, &victimInvulnerable, &damageAtEnd, &applyDifficulty, &applyArmor, &hitEffects, &missDrain, &reflect }) f(*p);
 	}
 
 	static Settings& Get();

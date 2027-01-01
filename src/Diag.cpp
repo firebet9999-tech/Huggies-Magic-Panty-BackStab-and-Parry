@@ -78,7 +78,7 @@ namespace {
 void Install()
 {
 	REL::Relocation<std::uintptr_t> character{ RE::VTABLE_Character[0] };
-	KillHook::original = character.write_vfunc(0x10E, KillHook::thunk);
+	if (Settings::Get().hookKill) KillHook::original = character.write_vfunc(0x10E, KillHook::thunk);
 	if (auto* holder = RE::ScriptEventSourceHolder::GetSingleton()) holder->AddEventSink<RE::TESDeathEvent>(&g_death);
 }
 

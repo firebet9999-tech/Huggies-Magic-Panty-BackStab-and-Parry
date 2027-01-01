@@ -34,7 +34,7 @@ namespace {
 		if (has({ "Parry", "Whiff", "Groggy", "bParry" })) return 1;
 		if (has({ "Mult", "Damage", "Difficulty", "Armor", "MaxNormalHit" }) && !has({ "Invulner" })) return 2;
 		if (has({ "Blur", "Shake", "KillChance" })) return 4;
-		if (has({ "Debug", "Diagnostics" })) return 6;
+		if (has({ "Debug", "Diagnostics", "bHook" })) return 6;
 		return 0;
 	}
 

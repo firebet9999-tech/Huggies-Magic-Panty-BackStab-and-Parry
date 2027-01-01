@@ -278,13 +278,13 @@ namespace {
 		const float mult = g_crit.kind == Kind::kBackstab ? Cfg().backstabMult.value.load() : Cfg().riposteMult.value.load();
 		// 직전 일반 공격의 실제 피해 x 배율. 기록이 없으면 무기 공격력 기준
 		const float reference = guard::ReferenceDamage(victim);
-		if (base < 1.0f)
-			if (auto* obj = pc->GetEquippedObject(false))
-				if (auto* weapon = obj->As<RE::TESObjectWEAP>())
-					base = static_cast<float>(weapon->GetAttackDamage()) * (1.0f - armor);
-		// 대상에게 실제로 들어간 일반 공격 x 배율 (방어도/난이도 이미 반영). 없으면 게임 계산값
-		const float total = reference > 0 ? reference * mult : base * diff * mult;
-		SKSE::log::info("[diag] critical reference={:.1f} base={:.1f} total={:.1f} health={:.1f}", reference, base, total, Health(victim));
+		// 게임의 HitData 값은 실제 타격보다 크게 나와 쓰지 않는다. 무기 공격력 기준
+		float base2 = base;
+		if (auto* obj = pc->GetEquippedObject(false))
+			if (auto* weapon = obj->As<RE::TESObjectWEAP>())
+				base2 = static_cast<float>(weapon->GetAttackDamage()) * (1.0f - armor);
+		const float total = reference > 0 ? reference * mult : base2 * diff * mult;
+		SKSE::log::info("[diag] critical reference={:.1f} base={:.1f} total={:.1f} health={:.1f}", reference, base2, total, Health(victim));
 		const bool lethal = total >= Health(victim);
 		if (lethal) RestoreMortality(victim);  // 진짜 치명타일 때만 죽을 수 있게
 		rewards::OnCritical(pc);
@@ -457,23 +457,7 @@ namespace {
 		}
 		if (!target) return false;
 
-		auto graph = [](RE::Actor* a, const char* name) {
-			bool value = false;
-			return a->GetGraphVariableBool(name, value) && value;
-		};
-		const bool busy = pc->IsAttacking() || pc->IsBlocking() || graph(pc, "IsStaggering") || graph(pc, "IsRecoiling") ||
-		                  target->IsAttacking() || graph(target.get(), "IsStaggering") || graph(target.get(), "IsRecoiling");
-		if (busy && g_retries == 0) {
-			for (auto* a : { static_cast<RE::Actor*>(pc), target.get() }) {
-				a->NotifyAnimationGraph("attackStop");
-				a->NotifyAnimationGraph("staggerStop");
-				a->NotifyAnimationGraph("recoilStop");
-			}
-			pc->NotifyAnimationGraph("blockStop");
-			g_retries = 1;
-			g_retry = 0.1f;  // 동작이 풀린 뒤 실행해야 몸이 꼬이지 않는다
-			return true;
-		}
+		if (pc->IsAttacking()) pc->NotifyAnimationGraph("attackStop");
 		g_critHealth = Health(pc);
 
 		const auto victimPos = target->GetPosition();
@@ -484,6 +468,17 @@ namespace {
 			SKSE::log::warn("no killmove for this weapon/target");
 			return false;
 		}
+		// 위치는 반드시 모션을 재생하기 전에 맞춘다 (재생 후에 옮기면 시작이 몇 초 늦어짐)
+		const auto oldPos = pcPos;
+		const float oldHeading = pc->data.angle.z;
+		const auto p = core::Align(XY(victimPos), heading, SnapDistance(weapon), kind == Kind::kBackstab);
+		const RE::NiPoint3 newPos{ p.pos.x, p.pos.y, pcPos.z };
+		Place(pc, newPos, p.heading);
+		const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
+		                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
+		const float toAttacker = std::atan2(newPos.x - victimPos.x, newPos.y - victimPos.y);
+		target->data.angle.z = backMotion ? toAttacker + core::kPi : toAttacker;
+
 		bool madeEssential = false;
 		auto& flags = target->GetActorRuntimeData().boolFlags;
 		if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
@@ -525,6 +520,8 @@ namespace {
 				flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
 				ClearBaseEssential();
 			}
+			Place(pc, oldPos, oldHeading);
+			target->data.angle.z = heading;
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
 			// 일반 공격/기상 동작에서 빠져나올 시간을 두고 다시 시도
 			if (g_retries < 60) {
@@ -536,18 +533,7 @@ namespace {
 			return false;
 		}
 
-		// 카메라가 따라 돌지 않도록 플레이어 방향은 그대로 두고 상대를 맞춘다
-		const float facing = pc->data.angle.z;
-		const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
-		                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
-		if (Cfg().sameOrigin) {
-			Place(target.get(), pcPos, facing);  // 페어 애니메이션은 같은 기준점을 쓴다
-		} else {
-			const auto front = core::Forward(facing);
-			const float d = SnapDistance(weapon);
-			Place(target.get(), { pcPos.x + front.x * d, pcPos.y + front.y * d, victimPos.z }, backMotion ? facing : facing + core::kPi);
-		}
-		g_crit = { true, kind, target->GetHandle(), pcPos, victimPos, facing, heading };
+		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = true;
 		if (Cfg().victimInvulnerable) SetInvulnerable(target.get());
 		diag::Begin(pc, target.get(), idle->GetFormEditorID());
@@ -565,17 +551,6 @@ namespace {
 		// 처리 중에는 그로기 타이머에서 제외
 		std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == g_crit.victim; });
 		return true;
-	}
-
-	// 킬무브 뒤 두 몸이 겹쳐 있으면 떼어 놓는다 (겹친 채 움직이면 카메라가 튄다)
-	void Separate(RE::PlayerCharacter* pc, RE::Actor* victim)
-	{
-		const auto a = pc->GetPosition(), b = victim->GetPosition();
-		const float d = core::Distance(XY(a), XY(b));
-		if (d >= 60.0f) return;
-		core::Vec2 dir = d > 1.0f ? core::Vec2{ (b.x - a.x) / d, (b.y - a.y) / d } : core::Forward(pc->data.angle.z);
-		victim->SetPosition({ a.x + dir.x * 70.0f, a.y + dir.y * 70.0f, b.z }, true);
-		SKSE::log::info("[diag] separated overlapping bodies (distance={:.0f})", d);
 	}
 
 	void FinishVictim(RE::PlayerCharacter* pc, RE::Actor* victim)
@@ -597,7 +572,6 @@ namespace {
 		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
 		if (g_crit.hitTime >= 0 && g_crit.confirmed && process && force >= 0) {
 			victim->NotifyAnimationGraph("PairEnd");
-			Separate(pc, victim);
 			Recover r{ g_crit.victim };
 			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			// 머리 위에서 밀어 땅에 내려 박는다
@@ -708,7 +682,6 @@ namespace {
 			SKSE::log::warn("[diag] paired motion did not play, cancelled");
 			RestoreMortality(victim.get());
 			SetPlayerGhost(false);
-			Separate(pc, victim.get());
 			g_crit = {};
 			return;
 		}
@@ -870,7 +843,7 @@ namespace {
 			if (!list || !events || !ui || ui->GameIsPaused()) return RE::BSEventNotifyControl::kContinue;
 			for (auto* e = *list; e; e = e->next) {
 				auto* button = e->AsButtonEvent();
-				if (!g_controlsSeen && button && button->IsDown() && button->QUserEvent() == events->rightAttack) {
+				if (Cfg().hookInput && !g_controlsSeen && button && button->IsDown() && button->QUserEvent() == events->rightAttack) {
 					std::scoped_lock l(g_lock);
 					SKSE::log::info("[diag] attack button");
 					g_attackPressed = true;
@@ -904,27 +877,6 @@ namespace {
 		static inline REL::Relocation<decltype(thunk)> original;
 	};
 
-	// 처리 중인 두 캐릭터의 KillActor 만 무시
-	template <int ID>
-	struct AnimHook {
-		static RE::BSEventNotifyControl thunk(RE::BSTEventSink<RE::BSAnimationGraphEvent>* sink,
-			const RE::BSAnimationGraphEvent* event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* source)
-		{
-			if (event && event->holder) {
-				std::scoped_lock l(g_lock);
-				const bool recovering = std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor.get().get() == event->holder; });
-				if ((recovering || (g_crit.active && g_crit.paired)) && Lower(event->tag.c_str()) == "killactor") {
-					auto victim = g_crit.victim.get();
-					if (recovering || event->holder == victim.get() || event->holder == RE::PlayerCharacter::GetSingleton()) {
-						if (Cfg().debug) SKSE::log::info("blocked KillActor");
-						return RE::BSEventNotifyControl::kContinue;
-					}
-				}
-			}
-			return original(sink, event, source);
-		}
-		static inline REL::Relocation<decltype(thunk)> original;
-	};
 
 
 }
@@ -978,17 +930,14 @@ bool IsProtected(RE::Actor* a)
 void InstallHooks()
 {
 	REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
-	UpdateHook::original = player.write_vfunc(0xAD, UpdateHook::thunk);
+	if (Cfg().hookUpdate) UpdateHook::original = player.write_vfunc(0xAD, UpdateHook::thunk);
 	REL::Relocation<std::uintptr_t> controls{ RE::VTABLE_PlayerControls[0] };
-	ControlsHook::original = controls.write_vfunc(0x1, ControlsHook::thunk);
+	if (Cfg().hookInput) ControlsHook::original = controls.write_vfunc(0x1, ControlsHook::thunk);
+	SKSE::log::info("[diag] hooks: input={} update={} kill={}", static_cast<bool>(Cfg().hookInput), static_cast<bool>(Cfg().hookUpdate), static_cast<bool>(Cfg().hookKill));
 	static HitSink hitSink;
 	static InputSink inputSink;
 	if (auto* holder = RE::ScriptEventSourceHolder::GetSingleton()) holder->AddEventSink<RE::TESHitEvent>(&hitSink);
 	if (auto* input = RE::BSInputDeviceManager::GetSingleton()) input->AddEventSink(&inputSink);
-	REL::Relocation<std::uintptr_t> npcAnim{ RE::VTABLE_Character[2] };
-	AnimHook<0>::original = npcAnim.write_vfunc(0x1, AnimHook<0>::thunk);
-	REL::Relocation<std::uintptr_t> pcAnim{ RE::VTABLE_PlayerCharacter[2] };
-	AnimHook<1>::original = pcAnim.write_vfunc(0x1, AnimHook<1>::thunk);
 	FindIdles();
 	fx::Init();
 	rewards::Init();
