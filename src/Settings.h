@@ -31,7 +31,7 @@ struct Settings {
 	Float idle1H{ "Paired", "iIdle1H", "한손 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
 	Float idle2HM{ "Paired", "iIdle2HM", "양손검 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
 	Float idle2HW{ "Paired", "iIdle2HW", "도끼/해머 킬무브 번호 (-1 무작위)", -1.f, -1.f, 30.f };
-	Float launchForce{ "Paired", "fLaunchForce", "앞잡: 땅에 내려찍는 힘", 4.f, 0.f, 30.f };
+	Float launchForce{ "Paired", "fLaunchForce", "앞잡: 날리는 힘", 2.5f, 0.3f, 30.f };
 
 	Float parryHeal{ "Reward", "fParryHeal", "패링 성공 체력 회복(수치)", 10.f, 0.f, 200.f };
 	Float parryHealPct{ "Reward", "fParryHealPercent", "패링 성공 체력 회복(최대치 %)", 5.f, 0.f, 100.f };
@@ -48,10 +48,12 @@ struct Settings {
 	Float playerRecovery{ "Critical", "fPlayerRecovery", "마무리 후 플레이어 여운(초)", 0.f, 0.f, 3.f };
 	Float blockStamina{ "Reward", "fBlockStamina", "방어 성공 시 방어자 스태미나 소모", 15.f, 0.f, 100.f };
 	Float hitStopScale{ "Effects", "fHitStopScale", "히트스톱 중 플레이어 공격 속도(1에 가까울수록 약함)", 0.05f, 0.02f, 1.f };
-	Float motionPercent{ "Paired", "fMotionPercent", "킬무브 재생 후 종료 지점(%)", 95.f, 40.f, 100.f };
-	Float slamBack{ "Paired", "fSlamBack", "앞잡: 뒤로 밀려나는 정도(0 = 수직)", 100.f, 0.f, 300.f };
+	Float motionPercent{ "Paired", "fMotionPercent", "킬무브 재생 후 종료 지점(%)", 90.f, 40.f, 100.f };
+	Float slamBack{ "Paired", "fSlamBack", "날리기: 미는 지점의 뒤쪽 거리(클수록 수평)", 100.f, 0.f, 300.f };
 	Float groggyAnimDelay{ "Parry", "fGroggyAnimDelay", "패링 후 비틀거림 시작 지연(초)", 0.6f, 0.f, 2.f };
-	Float backstabForce{ "Paired", "fBackstabForce", "뒤잡: 쓰러뜨리는 힘", 0.f, 0.f, 3.f };
+	Float launchHeight{ "Paired", "fLaunchHeight", "날리기: 미는 지점의 높이(클수록 아래로)", 60.f, 0.f, 200.f };
+	Float stuckSeconds{ "General", "fStuckResetSeconds", "공격 못 하는 NPC 풀기: 대기(초, 0=끔)", 6.f, 0.f, 30.f };
+	Float backstabForce{ "Paired", "fBackstabForce", "뒤잡: 날리는 힘", 2.f, 0.3f, 10.f };
 	Float getUpDelay{ "Critical", "fGetUpDelay", "일어나기 요청 시점(초)", 1.2f, 0.1f, 10.f };
 
 	Float parryWindow{ "Parry", "fParryWindow", "패링 인정 시간(초)", 0.3f, 0.05f, 1.f };
@@ -126,7 +128,7 @@ struct Settings {
 				 &cooldown, &parryWindow, &parryCooldown, &groggy,
 				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchForce, &getUpDelay, &backstabForce, &riposteRange, &ghostExtra, &getUpCut,
 				 &parrySize, &parryCount, &parryVolume, &killChancePlayer, &killChanceNPC, &blurIndex, &blurStrength, &blurSeconds, &stabShake, &shakeSeconds,
-				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle, &playerRecovery, &blockStamina, &hitStopScale, &motionPercent, &slamBack, &groggyAnimDelay }) f(*p);
+				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle, &playerRecovery, &blockStamina, &hitStopScale, &motionPercent, &slamBack, &groggyAnimDelay, &launchHeight, &stuckSeconds }) f(*p);
 		for (auto& row : weapon)
 			for (auto& v : row) f(v);
 	}

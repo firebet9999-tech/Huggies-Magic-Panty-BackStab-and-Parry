@@ -44,6 +44,19 @@ namespace {
 	bool g_attackPressed = false;
 	float g_lastHealth = 0, g_critHealth = 0;
 	RE::ActorHandle g_parried;
+	struct Affected { RE::ActorHandle actor; float idle = 0, age = 0, redraw = 0; int fixes = 0; };
+	std::vector<Affected> g_affected;
+
+	void Watch(const RE::ActorHandle& actor)
+	{
+		for (auto& a : g_affected)
+			if (a.actor == actor) {
+				a.idle = a.age = 0;
+				a.fixes = 0;
+				return;
+			}
+		g_affected.push_back({ actor });
+	}
 	float g_bash = 0;      // 배쉬 직후에는 패링 불가
 	float g_moveLock = 0;  // 킬무브 뒤 플레이어 여운
 	struct Stamp { RE::ActorHandle actor; float left; };
@@ -535,6 +548,7 @@ namespace {
 
 		g_crit = { true, kind, target->GetHandle(), newPos, victimPos, p.heading, heading };
 		g_crit.paired = true;
+		Watch(g_crit.victim);
 		if (Cfg().victimInvulnerable) SetInvulnerable(target.get());
 		diag::Begin(pc, target.get(), idle->GetFormEditorID());
 		g_motion = idle->GetFormEditorID();
@@ -575,19 +589,59 @@ namespace {
 			Recover r{ g_crit.victim };
 			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			// 머리 위에서 밀어 땅에 내려 박는다
-			// 공격자 쪽 위에서 밀면 뒤로 조금 밀려나며 바닥에 박힌다 (뒤잡은 제자리)
+			// 공격자 쪽 살짝 위에서 밀어 바닥을 향한 낮은 포물선으로 날린다
+			const auto from = pc->GetPosition();
 			auto source = victim->GetPosition();
-			if (g_crit.kind == Kind::kRiposte) {
-				const auto back = core::Forward(pc->data.angle.z);
-				source.x -= back.x * Cfg().slamBack.value;
-				source.y -= back.y * Cfg().slamBack.value;
-			}
-			source.z += 150.0f;
+			const float d = core::Distance(XY(from), XY(source));
+			const core::Vec2 away = d > 20.0f ? core::Vec2{ (source.x - from.x) / d, (source.y - from.y) / d } : core::Forward(pc->data.angle.z);
+			source.x -= away.x * Cfg().slamBack.value;
+			source.y -= away.y * Cfg().slamBack.value;
+			source.z += Cfg().launchHeight.value;
 			process->KnockExplosion(victim, source, std::max(force, 0.3f));  // 0 이면 바로 쓰러지지 않는다
 			pc->NotifyAnimationGraph("PairEnd");
 			g_recover.push_back(r);
 		}
 		g_cooldown.push_back({ g_crit.victim, Cfg().cooldown.value });
+	}
+
+	void UpdateStuck(RE::PlayerCharacter* pc, float dt)
+	{
+		const float limit = Cfg().stuckSeconds.value;
+		std::erase_if(g_affected, [&](Affected& s) {
+			auto a = s.actor.get();
+			s.age += dt;
+			if (!a || a->IsDead() || !a->Is3DLoaded() || s.age > 90.0f) return true;
+			if (s.redraw > 0) {  // 무기를 다시 뽑는 중
+				s.redraw -= dt;
+				if (s.redraw <= 0) {
+					a->DrawWeaponMagicHands(true);
+					a->EvaluatePackage(false, true);
+				}
+				return false;
+			}
+			const bool busy = limit <= 0 || !a->IsInCombat() || !a->IsHostileToActor(pc) || a->IsAttacking() ||
+			                  a->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal ||
+			                  a->GetPosition().GetDistance(pc->GetPosition()) > 250.0f || (g_crit.active && g_crit.victim == s.actor) ||
+			                  std::ranges::any_of(g_groggy, [&](const Groggy& g) { return g.actor == s.actor; });
+			s.idle = busy ? 0.0f : s.idle + dt;
+			if (s.idle < limit || s.fixes >= 3) return false;
+			s.idle = 0;
+			++s.fixes;
+			auto& flags = a->GetActorRuntimeData().boolFlags;
+			SKSE::log::info("[diag] stuck NPC reset: killMove={} attackDisabled={} drawn={}", a->IsInKillMove(),
+				flags.all(RE::Actor::BOOL_FLAGS::kAttackingDisabled), a->AsActorState()->IsWeaponDrawn());
+			ClearKillMove(a.get());
+			flags.reset(RE::Actor::BOOL_FLAGS::kAttackingDisabled);
+			ClearKillMove(pc);
+			if (a->AsActorState()->IsWeaponDrawn()) {
+				a->DrawWeaponMagicHands(false);
+				s.redraw = 0.8f;
+			} else {
+				a->DrawWeaponMagicHands(true);
+				a->EvaluatePackage(false, true);
+			}
+			return false;
+		});
 	}
 
 	void Update(RE::PlayerCharacter* pc, float dt)
@@ -649,6 +703,7 @@ namespace {
 		});
 
 		UpdateRecover(dt);
+		UpdateStuck(pc, dt);
 
 		if (g_ghost && !g_crit.active && (g_ghostLeft -= dt) <= 0) {
 			SetPlayerGhost(false);
@@ -764,6 +819,7 @@ namespace {
 			pc->NotifyAnimationGraph("staggerStop");
 			pc->NotifyAnimationGraph("blockStop");
 			ShowGroggy(attacker.get(), Cfg().groggy.value + Cfg().groggyAnimDelay.value);
+			Watch(h);
 			rewards::OnParry(pc);
 		}
 		g_parried = {};
@@ -964,6 +1020,7 @@ void Reset()
 	g_parried = {};
 	g_bash = g_moveLock = 0;
 	g_blockHits.clear();
+	g_affected.clear();
 }
 
 void ReleaseAll()

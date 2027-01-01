@@ -15,6 +15,43 @@ namespace {
 	Clock::time_point g_slowEnd{}, g_lastHit{};
 	RE::TESImageSpaceModifier* g_activeBlur = nullptr;
 	Clock::time_point g_blurEnd{};
+	RE::TESImageSpaceModifier* g_neutral = nullptr;  // 색조/페이드 키가 가장 적은 효과
+
+	// 원본 트랙 보관. NiPointer 참조 수를 건드리지 않도록 바이트 그대로 옮긴다
+	struct Tracks {
+		std::uint8_t hdr[sizeof(RE::TESImageSpaceModifier::hdr)];
+		std::uint8_t cinematic[sizeof(RE::TESImageSpaceModifier::cinematic)];
+		std::uint8_t tint[sizeof(RE::TESImageSpaceModifier::tintColor)];
+		std::uint8_t fade[sizeof(RE::TESImageSpaceModifier::fadeColor)];
+		std::uint32_t tintKeys, fadeKeys;
+	} g_saved{};
+	RE::TESImageSpaceModifier* g_patched = nullptr;
+
+	void Copy(Tracks& out, const RE::TESImageSpaceModifier* in)
+	{
+		std::memcpy(out.hdr, &in->hdr, sizeof(out.hdr));
+		std::memcpy(out.cinematic, &in->cinematic, sizeof(out.cinematic));
+		std::memcpy(out.tint, &in->tintColor, sizeof(out.tint));
+		std::memcpy(out.fade, &in->fadeColor, sizeof(out.fade));
+		out.tintKeys = in->data.tintColor;
+		out.fadeKeys = in->data.fadeColor;
+	}
+
+	void Paste(RE::TESImageSpaceModifier* out, const Tracks& in)
+	{
+		std::memcpy(static_cast<void*>(&out->hdr), in.hdr, sizeof(in.hdr));
+		std::memcpy(static_cast<void*>(&out->cinematic), in.cinematic, sizeof(in.cinematic));
+		std::memcpy(static_cast<void*>(&out->tintColor), in.tint, sizeof(in.tint));
+		std::memcpy(static_cast<void*>(&out->fadeColor), in.fade, sizeof(in.fade));
+		out->data.tintColor = in.tintKeys;
+		out->data.fadeColor = in.fadeKeys;
+	}
+
+	void RestoreBlur()
+	{
+		if (g_patched) Paste(g_patched, g_saved);
+		g_patched = nullptr;
+	}
 
 	Settings& Cfg() { return Settings::Get(); }
 
@@ -79,6 +116,14 @@ namespace {
 		auto* node = target ? target->Get3D() : nullptr;
 		imod->data.useTargetForRadialBlur = node != nullptr;  // 적을 중심으로 흐려지게
 		if (g_activeBlur) RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
+		RestoreBlur();
+		if (g_neutral && g_neutral != imod) {
+			Copy(g_saved, imod);
+			Tracks clean{};
+			Copy(clean, g_neutral);
+			Paste(imod, clean);
+			g_patched = imod;
+		}
 		RE::ImageSpaceModifierInstanceForm::Trigger(imod, strength, node);
 		g_activeBlur = imod;
 		g_blurEnd = Clock::now() + Seconds(Cfg().blurSeconds.value);
@@ -118,6 +163,7 @@ void Init()
 {
 	g_killChance = RE::TESForm::LookupByEditorID<RE::TESGlobal>("KillMoveRandom");
 	g_blurs.clear();
+	g_neutral = nullptr;
 	g_spark.clear();
 	const auto& [map, lock] = RE::TESForm::GetAllForms();
 	RE::BSReadLockGuard guard{ lock };
@@ -131,6 +177,8 @@ void Init()
 			if (name.find("spark") != std::string::npos && (g_spark.empty() || name.find("metal") != std::string::npos)) g_spark = model;
 		} else if (form->Is(RE::FormType::ImageAdapter)) {
 			auto* imod = form->As<RE::TESImageSpaceModifier>();
+			if (imod && (!g_neutral || imod->data.tintColor + imod->data.fadeColor < g_neutral->data.tintColor + g_neutral->data.fadeColor))
+				g_neutral = imod;
 			if (imod && imod->data.radialBlurStrength >= 2 && imod->data.duration > 0.05f && imod->data.duration <= 2.0f) g_blurs.push_back(imod);
 		}
 	}
@@ -155,6 +203,7 @@ void Update(RE::PlayerCharacter* pc)
 	if (g_activeBlur && now >= g_blurEnd) {
 		RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
 		g_activeBlur = nullptr;
+		RestoreBlur();
 	}
 	if (std::exchange(Settings::Get().testBlur, false)) Blur(nullptr, Cfg().blurStrength.value);
 
@@ -191,6 +240,7 @@ void Reset()
 	g_slowed = false;
 	if (g_activeBlur) RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
 	g_activeBlur = nullptr;
+	RestoreBlur();
 	if (g_killChance && g_killOriginal >= 0) g_killChance->value = g_killOriginal;
 	g_killOriginal = -1;
 }

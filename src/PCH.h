@@ -6,6 +6,7 @@
 #include <chrono>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
