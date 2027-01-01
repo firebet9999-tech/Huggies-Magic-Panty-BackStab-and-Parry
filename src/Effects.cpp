@@ -1,6 +1,8 @@
+// 연출: 패링 스파크/소리, 타격 사운드, 블러, 카메라, 히트스톱, 킬무브 확률.
 #include "PCH.h"
 #include "Effects.h"
 #include "Settings.h"
+#include "Sound.h"
 
 // 모든 함수는 게임 스레드에서 호출된다
 namespace fx {
@@ -54,6 +56,20 @@ namespace {
 	}
 
 	Settings& Cfg() { return Settings::Get(); }
+
+	bool Alternate()  // 1번/2번 소리를 번갈아 사용
+	{
+		static bool first = false;
+		return first = !first;
+	}
+
+	// 둔기(철퇴, 워해머)는 박는 소리, 나머지는 칼 소리
+	bool Blunt(RE::PlayerCharacter* pc)
+	{
+		auto* obj = pc->GetEquippedObject(false);
+		auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+		return w && (w->IsOneHandedMace() || w->HasKeywordString("WeapTypeWarhammer"));
+	}
 
 	Clock::duration Seconds(float s) { return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(s)); }
 
@@ -129,21 +145,6 @@ namespace {
 		g_blurEnd = Clock::now() + Seconds(Cfg().blurSeconds.value);
 	}
 
-	void Sound(const char* editorID, float volume)
-	{
-		if (volume <= 0) return;
-		using get_t = void* (*)();
-		using build_t = void (*)(void*, RE::BSSoundHandle&, const char*, std::uint32_t);
-		static REL::Relocation<get_t> get{ RELOCATION_ID(66391, 67652) };
-		static REL::Relocation<build_t> build{ RELOCATION_ID(66403, 67665) };
-		auto* manager = get();
-		if (!manager) return;
-		RE::BSSoundHandle handle;
-		build(manager, handle, editorID, 0x1A);
-		handle.SetVolume(volume);
-		handle.Play();
-	}
-
 	// 0 단검, 1 한손검, 2 도끼/둔기, 3 양손검, 4 양손도끼/해머, 5 맨손, 6 활
 	int WeaponClass(RE::PlayerCharacter* pc)
 	{
@@ -161,6 +162,7 @@ namespace {
 
 void Init()
 {
+	SKSE::log::info("[diag] sounds loaded: {}/{}", sound::Load(), static_cast<int>(sound::kCount));
 	g_killChance = RE::TESForm::LookupByEditorID<RE::TESGlobal>("KillMoveRandom");
 	g_blurs.clear();
 	g_neutral = nullptr;
@@ -195,6 +197,7 @@ void Init()
 
 void Update(RE::PlayerCharacter* pc)
 {
+	sound::Update();
 	const auto now = Clock::now();
 	if (g_slowed && now >= g_slowEnd) {
 		g_slowed = false;
@@ -236,6 +239,7 @@ void Update(RE::PlayerCharacter* pc)
 
 void Reset()
 {
+	sound::StopAll();
 	if (g_slowed) RestoreSpeed();
 	g_slowed = false;
 	if (g_activeBlur) RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
@@ -262,7 +266,7 @@ void OnPlayerHit(RE::PlayerCharacter* pc, RE::Actor* victim)
 void Parry(RE::PlayerCharacter* pc, RE::Actor* attacker)
 {
 	if (!Cfg().parryEffect) return;
-	Sound("UISkillIncreaseSD", Cfg().parryVolume.value);
+	sound::Play(Alternate() ? sound::kParry1 : sound::kParry2, Cfg().parryVolume.value);
 	auto* cell = attacker->GetParentCell();
 	if (!cell || g_spark.empty()) return;
 	const auto a = attacker->GetPosition(), p = pc->GetPosition();
@@ -277,8 +281,15 @@ void Parry(RE::PlayerCharacter* pc, RE::Actor* attacker)
 
 void Stab(RE::PlayerCharacter* pc, RE::Actor* victim)
 {
+	sound::Play(Blunt(pc) ? (Alternate() ? sound::kBlunt1 : sound::kBlunt2) : sound::kStab, Cfg().criticalVolume.value);
 	Blur(victim, Cfg().blurStrength.value);
 	CameraShake(pc->GetPosition(), Cfg().stabShake.value, Cfg().shakeSeconds.value);
 	Rumble(Cfg().stabShake.value, Cfg().shakeSeconds.value);
+}
+
+// 킬무브 끝에 칼을 뽑는 소리
+void Withdraw(RE::PlayerCharacter* pc)
+{
+	if (!Blunt(pc)) sound::Play(sound::kDraw, Cfg().criticalVolume.value);
 }
 }

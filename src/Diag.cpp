@@ -33,6 +33,8 @@ namespace {
 		return out;
 	}
 
+	// [핵심] Actor::KillImpl(vtable 0x10E). 킬무브는 시작 0.4초에 데미지 0 으로 이 함수를 직접 불러 즉사시킨다.
+	// 파일 이름은 진단용이지만 즉사 차단이 여기 있으므로 지우지 말 것.
 	struct KillHook {
 		static void thunk(RE::Actor* self, RE::Actor* attacker, float damage, bool sendEvent, bool ragdoll)
 		{

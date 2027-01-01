@@ -1,3 +1,4 @@
+// SKSE 진입점과 저장/로드 메시지 처리.
 #include "PCH.h"
 #include "Combat.h"
 #include "Menu.h"

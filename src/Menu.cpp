@@ -1,3 +1,4 @@
+// SKSE Menu Framework 메뉴. 항목은 Page() 의 키 이름 규칙으로 분류.
 #include "PCH.h"
 #include "Menu.h"
 #include "Settings.h"

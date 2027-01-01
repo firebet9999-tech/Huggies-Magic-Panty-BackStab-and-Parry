@@ -1,3 +1,4 @@
+// INI 읽기/쓰기.
 #include "PCH.h"
 #include "Settings.h"
 #include "Core.h"

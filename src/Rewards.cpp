@@ -1,3 +1,5 @@
+// 체력/스태미나 회복, 헛스윙 소모, 방패 투사체 반사.
+// ActorValue 는 vtable 06 직접 호출로 바꾼다. 라이브러리의 2인자 RestoreActorValue 는 적용되지 않았다.
 #include "PCH.h"
 #include "Rewards.h"
 #include "Settings.h"

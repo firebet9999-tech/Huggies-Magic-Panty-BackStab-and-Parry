@@ -1,3 +1,6 @@
+// HMP Combat 핵심: 뒤잡/앞잡(킬무브), 패링, 그로기. 작업 전 DEVNOTES.md 를 먼저 읽을 것.
+// 흐름: ControlsHook(공격 입력) -> TryCritical -> Update(타격/종료) -> FinishVictim(날리기) -> UpdateRecover(기상)
+// 모든 상태는 g_lock 으로 보호하며 시간 진행은 PlayerCharacter::Update 훅에서 한다.
 #include "PCH.h"
 #include "Combat.h"
 #include "Core.h"
@@ -263,6 +266,8 @@ namespace {
 	}
 
 	// 페어 모션은 타격 판정이 없으므로 게임의 HitData 로 일반 공격 데미지를 계산
+	// [핵심] 데미지. 직전 정상 타격 x 배율, 없으면 무기 공격력 x 방어도 x 난이도.
+	// HitData.totalDamage 는 실제 타격보다 크게 나와 쓰지 않는다.
 	void Stab(RE::PlayerCharacter* pc, RE::Actor* victim)
 	{
 		g_crit.hitTime = g_crit.time;
@@ -342,6 +347,7 @@ namespace {
 		if (a && r.madeEssential) a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
 	}
 
+	// 날아간 NPC 의 기상: 일어나기 요청, 기상 동작 끝부분 자르기, AI 재평가.
 	void UpdateRecover(float dt)
 	{
 		std::erase_if(g_recover, [&](Recover& r) {
@@ -354,8 +360,8 @@ namespace {
 				EndRecover(r);
 				r.madeEssential = false;
 			}
-			// 0.15초 뒤에도 서 있으면 한 번 더 넘어뜨린다
-			if (!r.kicked && r.time >= 0.15f) {
+			// 다음 프레임에도 서 있으면 한 번 더 넘어뜨린다
+			if (!r.kicked && r.time >= 0.03f) {
 				r.kicked = true;
 				auto* pc = RE::PlayerCharacter::GetSingleton();
 				auto* process = pc->GetActorRuntimeData().currentProcess;
@@ -405,6 +411,7 @@ namespace {
 		if (Kneeling()) {
 			a->NotifyAnimationGraph("BleedOutStart");
 		} else {
+			a->NotifyAnimationGraph("recoilStop");  // 방어당한 반동이 끝나길 기다리지 않는다
 			a->SetGraphVariableFloat("staggerDirection", 0.0f);
 			a->SetGraphVariableFloat("staggerMagnitude", 1.0f);
 			a->NotifyAnimationGraph("staggerStart");
@@ -417,6 +424,9 @@ namespace {
 	}
 
 	// 대상을 고르고 처리를 시작. false 면 평소 공격이 나간다
+	// [핵심] 대상 선택 + 킬무브 시작. true 를 반환하면 게임의 공격 입력을 먹는다.
+	// 검증됨: 위치 이동은 반드시 SetupSpecialIdle "전"에. 후에 옮기면 모션이 약 3초 늦게 시작한다.
+	// 주의: 재생 전에 IdleForceDefaultState 를 보내면 거부되고 NPC 가 공격을 멈출 수 있다.
 	bool TryCritical(RE::PlayerCharacter* pc)
 	{
 		if (g_crit.active) return true;
@@ -567,6 +577,7 @@ namespace {
 		return true;
 	}
 
+	// [핵심] 모션 종료: 보호 해제 -> 날리기(KnockExplosion, 낮은 포물선) -> 기상 관리 목록에 등록.
 	void FinishVictim(RE::PlayerCharacter* pc, RE::Actor* victim)
 	{
 		if (g_crit.victimReleased) return;
@@ -586,6 +597,7 @@ namespace {
 		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
 		if (g_crit.hitTime >= 0 && g_crit.confirmed && process && force >= 0) {
 			victim->NotifyAnimationGraph("PairEnd");
+			ClearKillMove(victim);  // 표시가 남아 있으면 넘어짐이 늦어진다
 			Recover r{ g_crit.victim };
 			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			// 머리 위에서 밀어 땅에 내려 박는다
@@ -604,6 +616,7 @@ namespace {
 		g_cooldown.push_back({ g_crit.victim, Cfg().cooldown.value });
 	}
 
+	// 이 모드가 건드린 NPC 가 전투 중 공격을 못 하면 킬무브 표시/무기 상태를 초기화.
 	void UpdateStuck(RE::PlayerCharacter* pc, float dt)
 	{
 		const float limit = Cfg().stuckSeconds.value;
@@ -644,6 +657,7 @@ namespace {
 		});
 	}
 
+	// [핵심] 매 프레임: 패링 창, 그로기, 진행 중인 킬무브의 타격/종료 시점 처리.
 	void Update(RE::PlayerCharacter* pc, float dt)
 	{
 		if (dt <= 0) return;
@@ -752,6 +766,7 @@ namespace {
 		const float damageAt = Cfg().damageAtEnd ? end : g_crit.stabAt;
 		if (!lost && g_crit.hitTime < 0 && g_crit.time >= damageAt) Stab(pc, victim.get());
 		if (finishing) {
+			if (!lost && g_crit.confirmed && g_crit.hitTime >= 0) fx::Withdraw(pc);
 			FinishVictim(pc, victim.get());
 			ClearKillMove(pc);
 			ClearKillMove(victim.get());
@@ -780,6 +795,7 @@ namespace {
 		}
 	}
 
+	// 피격 이벤트(TESHitEvent). 패링 판정, 방어 스태미나, 일반 타격 효과.
 	void OnHit(RE::Actor* victim, RE::Actor* attacker, bool blocked)
 	{
 		auto* pc = RE::PlayerCharacter::GetSingleton();
@@ -854,6 +870,7 @@ namespace {
 	bool g_controlsSeen = false;
 	bool g_swallow = false;
 
+	// 입력 훅(PlayerControls). AttackBlockHandler vtable 훅은 1.7.104 에서 호출되지 않았다.
 	struct ControlsHook {
 		static RE::BSEventNotifyControl thunk(RE::BSTEventSink<RE::InputEvent*>* sink, RE::InputEvent* const* list,
 			RE::BSTEventSource<RE::InputEvent*>* source)
@@ -983,6 +1000,7 @@ bool IsProtected(RE::Actor* a)
 	return std::ranges::any_of(g_recover, [&](const Recover& r) { return r.actor == handle; });
 }
 
+// vtable 훅만 사용(함수 내부 오프셋 의존 없음). 사망 함수 훅은 Diag.cpp.
 void InstallHooks()
 {
 	REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
@@ -1023,6 +1041,7 @@ void Reset()
 	g_affected.clear();
 }
 
+// 저장 직전에 호출. 액터에 남긴 플래그를 모두 되돌려 세이브에 남지 않게 한다.
 void ReleaseAll()
 {
 	std::scoped_lock l(g_lock);

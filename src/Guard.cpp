@@ -1,3 +1,4 @@
+// 비정상 피해 보호와 즉사 차단.
 #include "PCH.h"
 #include "Guard.h"
 #include "Combat.h"
@@ -115,6 +116,7 @@ float ReferenceDamage(RE::Actor* victim)
 	return it != g_sane.end() && it->second.second == WeaponID() ? it->second.first : 0.0f;
 }
 
+// KillImpl 훅이 호출. 보호 중이고 체력이 남은 대상의 처치를 막는다.
 bool BlockKill(RE::Actor* victim, RE::Actor* attacker)
 {
 	if (!victim) return false;

@@ -3,6 +3,8 @@
 #include <string>
 
 // 메뉴(렌더 스레드)와 게임 스레드가 함께 읽으므로 atomic
+// 설정 추가 방법: 여기 항목 선언 -> ForEachFloat/ForEachBool 목록에 추가 -> INI 에 추가 -> 필요하면 Menu.cpp 의 Page() 분류.
+// INI 키 첫 글자: f 실수, i 정수(메뉴에서 정수 표시), b 참/거짓.
 struct Settings {
 	struct Float { const char* section; const char* key; const char* label; float def, min, max; std::atomic<float> value{}; };
 	struct Bool { const char* section; const char* key; const char* label; bool def; std::atomic<bool> value{};
@@ -50,9 +52,10 @@ struct Settings {
 	Float hitStopScale{ "Effects", "fHitStopScale", "히트스톱 중 플레이어 공격 속도(1에 가까울수록 약함)", 0.05f, 0.02f, 1.f };
 	Float motionPercent{ "Paired", "fMotionPercent", "킬무브 재생 후 종료 지점(%)", 90.f, 40.f, 100.f };
 	Float slamBack{ "Paired", "fSlamBack", "날리기: 미는 지점의 뒤쪽 거리(클수록 수평)", 100.f, 0.f, 300.f };
-	Float groggyAnimDelay{ "Parry", "fGroggyAnimDelay", "패링 후 비틀거림 시작 지연(초)", 0.6f, 0.f, 2.f };
+	Float groggyAnimDelay{ "Parry", "fGroggyAnimDelay", "패링 후 비틀거림 시작 지연(초)", 0.f, 0.f, 2.f };
 	Float launchHeight{ "Paired", "fLaunchHeight", "날리기: 미는 지점의 높이(클수록 아래로)", 60.f, 0.f, 200.f };
 	Float stuckSeconds{ "General", "fStuckResetSeconds", "공격 못 하는 NPC 풀기: 대기(초, 0=끔)", 6.f, 0.f, 30.f };
+	Float criticalVolume{ "Effects", "fCriticalVolume", "뒤잡/앞잡 타격음 크기", 1.f, 0.f, 1.f };
 	Float backstabForce{ "Paired", "fBackstabForce", "뒤잡: 날리는 힘", 2.f, 0.3f, 10.f };
 	Float getUpDelay{ "Critical", "fGetUpDelay", "일어나기 요청 시점(초)", 1.2f, 0.1f, 10.f };
 
@@ -128,7 +131,7 @@ struct Settings {
 				 &cooldown, &parryWindow, &parryCooldown, &groggy,
 				 &motion, &stabTime, &stabTime2HM, &stabTime2HW, &idle1H, &idle2HM, &idle2HW, &launchForce, &getUpDelay, &backstabForce, &riposteRange, &ghostExtra, &getUpCut,
 				 &parrySize, &parryCount, &parryVolume, &killChancePlayer, &killChanceNPC, &blurIndex, &blurStrength, &blurSeconds, &stabShake, &shakeSeconds,
-				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle, &playerRecovery, &blockStamina, &hitStopScale, &motionPercent, &slamBack, &groggyAnimDelay, &launchHeight, &stuckSeconds }) f(*p);
+				 &parryHeal, &parryHealPct, &critHeal, &critHealPct, &hitStamina, &missLight, &missPower, &reflectMagicka, &reflectStamina, &maxNormalHit, &groggyStyle, &playerRecovery, &blockStamina, &hitStopScale, &motionPercent, &slamBack, &groggyAnimDelay, &launchHeight, &stuckSeconds, &criticalVolume }) f(*p);
 		for (auto& row : weapon)
 			for (auto& v : row) f(v);
 	}
