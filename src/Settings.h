@@ -45,9 +45,9 @@ struct Settings {
 	Bool missDrain{ "Reward", "bMissDrain", "빗나감 스태미나 소모 사용", true };
 	Bool reflect{ "Reward", "bShieldReflect", "방패 투사체 반사 사용", true };
 	Float maxNormalHit{ "Damage", "fMaxNormalHit", "일반 공격 1회 최대 피해(초과 시 되돌림)", 1500.f, 100.f, 100000.f };
-	Float playerRecovery{ "Critical", "fPlayerRecovery", "마무리 후 플레이어 여운(초)", 0.6f, 0.f, 3.f };
+	Float playerRecovery{ "Critical", "fPlayerRecovery", "마무리 후 플레이어 여운(초)", 0.f, 0.f, 3.f };
 	Float blockStamina{ "Reward", "fBlockStamina", "방어 성공 시 방어자 스태미나 소모", 15.f, 0.f, 100.f };
-	Float hitStopScale{ "Effects", "fHitStopScale", "히트스톱 중 시간 배율(1에 가까울수록 약함)", 0.25f, 0.05f, 1.f };
+	Float hitStopScale{ "Effects", "fHitStopScale", "히트스톱 중 플레이어 공격 속도(1에 가까울수록 약함)", 0.05f, 0.02f, 1.f };
 	Float motionPercent{ "Paired", "fMotionPercent", "킬무브 재생 후 종료 지점(%)", 95.f, 40.f, 100.f };
 	Float slamBack{ "Paired", "fSlamBack", "앞잡: 뒤로 밀려나는 정도(0 = 수직)", 100.f, 0.f, 300.f };
 	Float groggyAnimDelay{ "Parry", "fGroggyAnimDelay", "패링 후 비틀거림 시작 지연(초)", 0.6f, 0.f, 2.f };
@@ -65,7 +65,7 @@ struct Settings {
 	Bool damageAtEnd{ "Damage", "bDamageAtMotionEnd", "모션이 끝날 때 데미지 적용", true };
 	Bool killDiag{ "General", "bKillDiagnostics", "즉사 원인 기록(진단)", true };
 	Bool damageGuard{ "Damage", "bDamageGuard", "비정상 피해 보호", false };
-	Bool sameOrigin{ "Paired", "bAlignSameOrigin", "바닐라식 위치 맞춤(같은 기준점)", true };
+	Bool sameOrigin{ "Paired", "bAlignSameOrigin", "뒤잡/앞잡 중 위치 맞춤 (끝나면 해제)", true };
 	Bool parryEffect{ "General", "bParryEffect", "패링 성공 발광/효과음", true };
 	Float parrySize{ "Effects", "fParrySparkSize", "패링 파티클 크기", 1.5f, 0.2f, 5.f };
 	Float parryCount{ "Effects", "iParrySparkCount", "패링 파티클 개수", 4.f, 0.f, 20.f };
@@ -75,7 +75,7 @@ struct Settings {
 	Float blurIndex{ "Effects", "iBlurEffect", "라디얼 블러 종류 번호", 0.f, 0.f, 39.f };
 	Float blurStrength{ "Effects", "fStabBlur", "뒤잡/앞잡 라디얼 블러 세기", 1.6f, 0.f, 2.f };
 	Float blurSeconds{ "Effects", "fBlurSeconds", "라디얼 블러 지속(초)", 0.35f, 0.05f, 2.f };
-	Float stabShake{ "Effects", "fStabShake", "뒤잡/앞잡 카메라 흔들림", 0.6f, 0.f, 2.f };
+	Float stabShake{ "Effects", "fStabShake", "뒤잡/앞잡 카메라 흔들림", 0.f, 0.f, 2.f };
 	Float shakeSeconds{ "Effects", "fShakeSeconds", "흔들림/진동 지속(초)", 0.2f, 0.05f, 1.f };
 	Bool hitEffects{ "General", "bHitEffects", "일반 타격감 효과 사용", true };
 	bool testBlur = false;  // 메뉴의 미리보기 버튼

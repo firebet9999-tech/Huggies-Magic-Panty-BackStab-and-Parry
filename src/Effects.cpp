@@ -27,25 +27,29 @@ namespace {
 		return out;
 	}
 
-	float TimeTarget()
-	{
-		static REL::Relocation<float*> value{ RELOCATION_ID(511883, 388443) };
-		return *value;
-	}
+	float g_speedRight = 1.0f, g_speedLeft = 1.0f;
 
-	void SetTime(float mult)
+	void RestoreSpeed()
 	{
-		if (auto* timer = RE::BSTimer::GetSingleton()) timer->SetGlobalTimeMultiplier(mult, true);
+		if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
+			pc->SetGraphVariableFloat("weaponSpeedMult", g_speedRight);
+			pc->SetGraphVariableFloat("leftWeaponSpeedMult", g_speedLeft);
+		}
 	}
 
 	void HitStop(float seconds)
 	{
-		if (seconds <= 0) return;
-		// 슬로우 타임 등 다른 효과가 걸려 있으면 건드리지 않는다
-		if (!g_slowed && std::fabs(TimeTarget() - 1.0f) > 0.01f) return;
+		auto* pc = RE::PlayerCharacter::GetSingleton();
+		if (seconds <= 0 || !pc) return;
+		if (!g_slowed) {
+			if (!pc->GetGraphVariableFloat("weaponSpeedMult", g_speedRight)) g_speedRight = 1.0f;
+			if (!pc->GetGraphVariableFloat("leftWeaponSpeedMult", g_speedLeft)) g_speedLeft = 1.0f;
+		}
 		g_slowed = true;
 		g_slowEnd = Clock::now() + Seconds(seconds);
-		SetTime(Cfg().hitStopScale.value);
+		const float scale = Cfg().hitStopScale.value;
+		pc->SetGraphVariableFloat("weaponSpeedMult", scale);
+		pc->SetGraphVariableFloat("leftWeaponSpeedMult", scale);
 	}
 
 	void CameraShake(const RE::NiPoint3& pos, float strength, float seconds)
@@ -146,7 +150,7 @@ void Update(RE::PlayerCharacter* pc)
 	const auto now = Clock::now();
 	if (g_slowed && now >= g_slowEnd) {
 		g_slowed = false;
-		SetTime(1.0f);
+		RestoreSpeed();
 	}
 	if (g_activeBlur && now >= g_blurEnd) {
 		RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
@@ -183,7 +187,7 @@ void Update(RE::PlayerCharacter* pc)
 
 void Reset()
 {
-	if (g_slowed) SetTime(1.0f);
+	if (g_slowed) RestoreSpeed();
 	g_slowed = false;
 	if (g_activeBlur) RE::ImageSpaceModifierInstanceForm::Stop(g_activeBlur);
 	g_activeBlur = nullptr;

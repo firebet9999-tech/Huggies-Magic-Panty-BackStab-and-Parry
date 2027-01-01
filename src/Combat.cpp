@@ -30,7 +30,7 @@ namespace {
 	struct Groggy { RE::ActorHandle actor; float left; float delay; RE::NiPoint3 pos; float heading; bool started; float restagger = 1.2f; };
 
 	// 날려진 NPC: 일어난 뒤까지 KillActor 차단 + 임시 essential
-	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; bool sheathed = false, redrawn = false; };
+	struct Recover { RE::ActorHandle actor; float time = 0, stood = 0; bool madeEssential = false; float nextGetUp = -1; float rising = 0; bool cut = false; bool sheathed = false, redrawn = false; bool kicked = false; };
 	std::vector<Recover> g_recover;
 
 	std::recursive_mutex g_lock;
@@ -341,6 +341,14 @@ namespace {
 				EndRecover(r);
 				r.madeEssential = false;
 			}
+			// 0.15초 뒤에도 서 있으면 한 번 더 넘어뜨린다
+			if (!r.kicked && r.time >= 0.15f) {
+				r.kicked = true;
+				auto* pc = RE::PlayerCharacter::GetSingleton();
+				auto* process = pc->GetActorRuntimeData().currentProcess;
+				if (process && a->AsActorState()->GetKnockState() == RE::KNOCK_STATE_ENUM::kNormal)
+					process->KnockExplosion(a.get(), pc->GetPosition(), 1.0f);
+			}
 			const auto knock = a->AsActorState()->GetKnockState();
 			const bool rising = knock == RE::KNOCK_STATE_ENUM::kGetUp;
 			if (rising && !r.cut) {
@@ -449,35 +457,33 @@ namespace {
 		}
 		if (!target) return false;
 
-		if (pc->IsAttacking()) pc->NotifyAnimationGraph("attackStop");
+		auto graph = [](RE::Actor* a, const char* name) {
+			bool value = false;
+			return a->GetGraphVariableBool(name, value) && value;
+		};
+		const bool busy = pc->IsAttacking() || pc->IsBlocking() || graph(pc, "IsStaggering") || graph(pc, "IsRecoiling") ||
+		                  target->IsAttacking() || graph(target.get(), "IsStaggering") || graph(target.get(), "IsRecoiling");
+		if (busy && g_retries == 0) {
+			for (auto* a : { static_cast<RE::Actor*>(pc), target.get() }) {
+				a->NotifyAnimationGraph("attackStop");
+				a->NotifyAnimationGraph("staggerStop");
+				a->NotifyAnimationGraph("recoilStop");
+			}
+			pc->NotifyAnimationGraph("blockStop");
+			g_retries = 1;
+			g_retry = 0.1f;  // 동작이 풀린 뒤 실행해야 몸이 꼬이지 않는다
+			return true;
+		}
 		g_critHealth = Health(pc);
 
 		const auto victimPos = target->GetPosition();
 		const float heading = target->data.angle.z;
-		const auto p = core::Align(XY(victimPos), heading, SnapDistance(weapon), kind == Kind::kBackstab);
-
-		const auto oldPos = pcPos;
-		const float oldHeading = pc->data.angle.z;
-		const RE::NiPoint3 newPos{ p.pos.x, p.pos.y, pcPos.z };
 		auto* idle = PairedIdle(pc, target.get(), weapon, kind);
 		auto* process = pc->GetActorRuntimeData().currentProcess;
 		if (!idle || !process) {
 			SKSE::log::warn("no killmove for this weapon/target");
 			return false;
 		}
-		if (!Cfg().sameOrigin) Place(pc, newPos, p.heading);
-		// 정면 모션이면 서로 마주보게 돌려 시작 시 튀는 것을 줄인다
-		const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
-		                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
-		const float toAttacker = std::atan2(newPos.x - victimPos.x, newPos.y - victimPos.y);
-		target->data.angle.z = backMotion ? toAttacker + core::kPi : toAttacker;
-		if (Cfg().sameOrigin) {
-			// 페어 애니메이션은 두 몸이 같은 기준점/방향을 쓰도록 만들어져 있다
-			const float facing = std::atan2(victimPos.x - pcPos.x, victimPos.y - pcPos.y);
-			pc->data.angle.z = facing;
-			Place(target.get(), pcPos, facing);
-		}
-
 		bool madeEssential = false;
 		auto& flags = target->GetActorRuntimeData().boolFlags;
 		if (!flags.all(RE::Actor::BOOL_FLAGS::kEssential)) {
@@ -519,8 +525,6 @@ namespace {
 				flags.reset(RE::Actor::BOOL_FLAGS::kEssential);
 				ClearBaseEssential();
 			}
-			Place(pc, oldPos, oldHeading);
-			Place(target.get(), victimPos, heading);
 			SKSE::log::warn("paired idle rejected ({})", idle->GetFormEditorID());
 			// 일반 공격/기상 동작에서 빠져나올 시간을 두고 다시 시도
 			if (g_retries < 60) {
@@ -532,7 +536,18 @@ namespace {
 			return false;
 		}
 
-		g_crit = { true, kind, target->GetHandle(), Cfg().sameOrigin ? pcPos : newPos, victimPos, p.heading, heading };
+		// 카메라가 따라 돌지 않도록 플레이어 방향은 그대로 두고 상대를 맞춘다
+		const float facing = pc->data.angle.z;
+		const bool backMotion = idle == g_sneakIdle || idle == g_backIdle ||
+		                        Lower(idle->GetFormEditorID()).find("back") != std::string::npos;
+		if (Cfg().sameOrigin) {
+			Place(target.get(), pcPos, facing);  // 페어 애니메이션은 같은 기준점을 쓴다
+		} else {
+			const auto front = core::Forward(facing);
+			const float d = SnapDistance(weapon);
+			Place(target.get(), { pcPos.x + front.x * d, pcPos.y + front.y * d, victimPos.z }, backMotion ? facing : facing + core::kPi);
+		}
+		g_crit = { true, kind, target->GetHandle(), pcPos, victimPos, facing, heading };
 		g_crit.paired = true;
 		if (Cfg().victimInvulnerable) SetInvulnerable(target.get());
 		diag::Begin(pc, target.get(), idle->GetFormEditorID());
@@ -550,6 +565,17 @@ namespace {
 		// 처리 중에는 그로기 타이머에서 제외
 		std::erase_if(g_groggy, [&](const Groggy& g) { return g.actor == g_crit.victim; });
 		return true;
+	}
+
+	// 킬무브 뒤 두 몸이 겹쳐 있으면 떼어 놓는다 (겹친 채 움직이면 카메라가 튄다)
+	void Separate(RE::PlayerCharacter* pc, RE::Actor* victim)
+	{
+		const auto a = pc->GetPosition(), b = victim->GetPosition();
+		const float d = core::Distance(XY(a), XY(b));
+		if (d >= 60.0f) return;
+		core::Vec2 dir = d > 1.0f ? core::Vec2{ (b.x - a.x) / d, (b.y - a.y) / d } : core::Forward(pc->data.angle.z);
+		victim->SetPosition({ a.x + dir.x * 70.0f, a.y + dir.y * 70.0f, b.z }, true);
+		SKSE::log::info("[diag] separated overlapping bodies (distance={:.0f})", d);
 	}
 
 	void FinishVictim(RE::PlayerCharacter* pc, RE::Actor* victim)
@@ -571,6 +597,7 @@ namespace {
 		const float force = g_crit.kind == Kind::kBackstab ? Cfg().backstabForce.value.load() : Cfg().launchForce.value.load();
 		if (g_crit.hitTime >= 0 && g_crit.confirmed && process && force >= 0) {
 			victim->NotifyAnimationGraph("PairEnd");
+			Separate(pc, victim);
 			Recover r{ g_crit.victim };
 			r.madeEssential = std::exchange(g_crit.madeEssential, false);  // 넘어지는 순간까지만 유지
 			// 머리 위에서 밀어 땅에 내려 박는다
@@ -582,7 +609,8 @@ namespace {
 				source.y -= back.y * Cfg().slamBack.value;
 			}
 			source.z += 150.0f;
-			process->KnockExplosion(victim, source, force);
+			process->KnockExplosion(victim, source, std::max(force, 0.3f));  // 0 이면 바로 쓰러지지 않는다
+			pc->NotifyAnimationGraph("PairEnd");
 			g_recover.push_back(r);
 		}
 		g_cooldown.push_back({ g_crit.victim, Cfg().cooldown.value });
@@ -643,8 +671,6 @@ namespace {
 				StartGroggyAnim(a.get());
 				g.restagger = 1.2f;
 			}
-			// 매 프레임 위치를 강제하면 몸이 떨리므로 크게 밀렸을 때만 되돌린다
-			if (core::Distance(XY(a->GetPosition()), XY(g.pos)) > 20.0f) Place(a.get(), g.pos, g.heading);
 			return false;
 		});
 
@@ -682,6 +708,7 @@ namespace {
 			SKSE::log::warn("[diag] paired motion did not play, cancelled");
 			RestoreMortality(victim.get());
 			SetPlayerGhost(false);
+			Separate(pc, victim.get());
 			g_crit = {};
 			return;
 		}
@@ -702,7 +729,7 @@ namespace {
 			ClearKillMove(victim.get());
 			RestoreMortality(victim.get());
 			g_ghostLeft = Cfg().ghostExtra.value;  // 플레이어 모션이 끝날 때까지 유지
-			g_moveLock = std::max(0.0f, g_crit.length - g_crit.endAt) + Cfg().playerRecovery.value;  // 플레이어는 끝까지
+			g_moveLock = Cfg().playerRecovery.value;
 			g_crit = {};
 		}
 	}
