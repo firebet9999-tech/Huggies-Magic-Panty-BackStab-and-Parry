@@ -41,6 +41,8 @@ namespace {
 		const Motion* motion;
 		float total;
 		bool lethal;
+		RE::NiPoint3 spot;   // 두 모션이 맞물리는 NPC 의 자리
+		float heading = 0;
 		float time = 0;
 		int hits = 0;
 	};
@@ -110,6 +112,12 @@ namespace {
 		auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
 		if (!w || w->IsBow() || w->IsCrossbow() || w->IsStaff()) return nullptr;
 		return w;
+	}
+
+	void Place(RE::Actor* a, const RE::NiPoint3& pos, float heading)
+	{
+		a->data.angle.z = heading;
+		a->SetPosition(pos, true);
 	}
 
 	const Motion* Find(std::string_view name)
@@ -281,8 +289,9 @@ namespace {
 		const auto front = core::Forward(facing);
 		const float distance = Cfg().victimDistance.value;
 		const bool faceToFace = kind == Kind::kRiposte && Cfg().riposteFaces;
-		Place(target.get(), { pcPos.x + front.x * distance, pcPos.y + front.y * distance, target->GetPosition().z },
-			faceToFace ? facing + core::kPi : facing);
+		const RE::NiPoint3 spot{ pcPos.x + front.x * distance, pcPos.y + front.y * distance, target->GetPosition().z };
+		const float victimHeading = faceToFace ? facing + core::kPi : facing;
+		Place(target.get(), spot, victimHeading);
 
 		pc->NotifyAnimationGraph("attackStop");
 		pc->NotifyAnimationGraph("blockStop");
@@ -293,7 +302,7 @@ namespace {
 
 		const auto handle = target->GetHandle();
 		std::erase_if(g_groggy, [&](const Timed& t) { return t.actor == handle; });
-		g_crits.push_back({ kind, handle, motion, total, lethal });
+		g_crits.push_back({ kind, handle, motion, total, lethal, spot, victimHeading });
 		g_busy = motion->length;
 		g_critHealth = Health(pc);
 		if (Cfg().invulnerable) SetPlayerGhost(true);
@@ -322,6 +331,13 @@ namespace {
 		c.time += dt;
 		auto v = c.victim.get();
 		if (!v || v->IsDead() || !v->Is3DLoaded()) return false;
+		// 두 모션은 따로 만든 1인 모션이라, 밀려나기(64f) 전까지 자리와 방향을 고정해야 맞물린다
+		if (c.time < kSecondHit) {
+			if (core::Distance(XY(v->GetPosition()), XY(c.spot)) > 3.0f)
+				Place(v.get(), c.spot, c.heading);
+			else
+				v->data.angle.z = c.heading;
+		}
 		if (c.hits == 0 && c.time >= kFirstHit) {
 			Hit(pc, c, v.get());
 			c.hits = 1;
