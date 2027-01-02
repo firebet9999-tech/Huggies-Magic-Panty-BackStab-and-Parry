@@ -32,7 +32,7 @@ namespace {
 		};
 		if (section == "HitEffects" || has({ "HitStop", "bHitEffects" })) return 5;
 		if (has({ "Heal", "Stamina", "Magicka", "bMissDrain", "bShieldReflect" })) return 3;
-		if (has({ "Parry", "Whiff", "Groggy", "bParry" })) return 1;
+		if (has({ "Parry", "Whiff", "bParry" })) return 1;
 		if (has({ "Mult", "Damage", "Difficulty", "Armor", "MaxNormalHit" }) && !has({ "Invulner" })) return 2;
 		if (has({ "Blur", "Shake", "KillChance" })) return 4;
 		if (has({ "Debug", "Diagnostics", "bHook" })) return 6;

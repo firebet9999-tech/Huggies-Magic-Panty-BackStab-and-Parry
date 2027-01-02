@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HMP Combat. 이벤트는 HMPCombat.dll 이 보낸다. 시간 값을 바꾸면 Combat.cpp 의 상수도 바꿀 것 -->
+<AnimationSet version="6" id="HMPCombat">
+  <Start event="HMP_Riposte_battleaxe" to="R_battleaxe"/>
+  <Start event="HMP_Riposte_claw" to="R_claw"/>
+  <Start event="HMP_Riposte_colossalsword" to="R_colossalsword"/>
+  <Start event="HMP_Riposte_colossalweapon" to="R_colossalweapon"/>
+  <Start event="HMP_Riposte_curvedgreatsword" to="R_curvedgreatsword"/>
+  <Start event="HMP_Riposte_curvedsword" to="R_curvedsword"/>
+  <Start event="HMP_Riposte_dagger" to="R_dagger"/>
+  <Start event="HMP_Riposte_fist" to="R_fist"/>
+  <Start event="HMP_Riposte_flail" to="R_flail"/>
+  <Start event="HMP_Riposte_greatspear" to="R_greatspear"/>
+  <Start event="HMP_Riposte_greatsword" to="R_greatsword"/>
+  <Start event="HMP_Riposte_halberd" to="R_halberd"/>
+  <Start event="HMP_Riposte_heavythrusting" to="R_heavythrusting"/>
+  <Start event="HMP_Riposte_katana" to="R_katana"/>
+  <Start event="HMP_Riposte_mace" to="R_mace"/>
+  <Start event="HMP_Riposte_reaper" to="R_reaper"/>
+  <Start event="HMP_Riposte_spear" to="R_spear"/>
+  <Start event="HMP_Riposte_sword" to="R_sword"/>
+  <Start event="HMP_Riposte_thrustingsword" to="R_thrustingsword"/>
+  <Start event="HMP_Riposte_twinblade" to="R_twinblade"/>
+  <Start event="HMP_Riposte_waraxe" to="R_waraxe"/>
+  <Start event="HMP_Riposte_warhammer" to="R_warhammer"/>
+  <Start event="HMP_Break" actor="npc" to="Break"/>
+  <Start event="HMP_Victim" actor="npc" to="Victim"/>
+  <Start event="HMP_VictimLethal" actor="npc" to="VictimLethal"/>
+
+  <Action id="R_battleaxe" clip="Animations\HMPCombat\battleaxe\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_claw" clip="Animations\HMPCombat\claw\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_colossalsword" clip="Animations\HMPCombat\colossalsword\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_colossalweapon" clip="Animations\HMPCombat\colossalweapon\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_curvedgreatsword" clip="Animations\HMPCombat\curvedgreatsword\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_curvedsword" clip="Animations\HMPCombat\curvedsword\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_dagger" clip="Animations\HMPCombat\dagger\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_fist" clip="Animations\HMPCombat\fist\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_flail" clip="Animations\HMPCombat\flail\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_greatspear" clip="Animations\HMPCombat\greatspear\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_greatsword" clip="Animations\HMPCombat\greatsword\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_halberd" clip="Animations\HMPCombat\halberd\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_heavythrusting" clip="Animations\HMPCombat\heavythrusting\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_katana" clip="Animations\HMPCombat\katana\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_mace" clip="Animations\HMPCombat\mace\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_reaper" clip="Animations\HMPCombat\reaper\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_spear" clip="Animations\HMPCombat\spear\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_sword" clip="Animations\HMPCombat\sword\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_thrustingsword" clip="Animations\HMPCombat\thrustingsword\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_twinblade" clip="Animations\HMPCombat\twinblade\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_waraxe" clip="Animations\HMPCombat\waraxe\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="R_warhammer" clip="Animations\HMPCombat\warhammer\Riposte.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="Break" clip="Animations\HMPCombat\react\StanceBreak.hkx" enter="0">
+    <Transition to="Victim" event="HMP_Victim"/>
+    <Transition to="VictimLethal" event="HMP_VictimLethal"/>
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="Victim" clip="Animations\HMPCombat\react\RiposteVictim.hkx" enter="0">
+    <Exit at="end" blend="0.1"/>
+  </Action>
+  <Action id="VictimLethal" clip="Animations\HMPCombat\react\RiposteVictim.hkx" enter="0">
+    <Transition to="Death" on="end" blend="0"/>
+    <Exit at="2.7" blend="0"/>
+  </Action>
+  <Action id="Death" clip="Animations\HMPCombat\react\RiposteDeath.hkx" enter="0">
+    <Exit at="end" blend="0"/>
+  </Action>
+</AnimationSet>

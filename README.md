@@ -30,3 +30,6 @@ ESP, Nemesis/Pandora 불필요. zxlice 원본 모드와 동시에 켜지 마세�
 
 ## 라이선스
 CommonLibSSE-NG 를 정적 링크하므로 GPL-3.0-or-later.
+
+## 필수
+Animation Injector 가 없으면 뒤잡/앞잡이 동작하지 않습니다. 자세한 내용은 DEVNOTES.md.

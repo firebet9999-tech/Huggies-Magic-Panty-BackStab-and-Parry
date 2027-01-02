@@ -63,13 +63,6 @@ namespace {
 		return first = !first;
 	}
 
-	// 둔기(철퇴, 워해머)는 박는 소리, 나머지는 칼 소리
-	bool Blunt(RE::PlayerCharacter* pc)
-	{
-		auto* obj = pc->GetEquippedObject(false);
-		auto* w = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
-		return w && (w->IsOneHandedMace() || w->HasKeywordString("WeapTypeWarhammer"));
-	}
 
 	Clock::duration Seconds(float s) { return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(s)); }
 
@@ -279,17 +272,20 @@ void Parry(RE::PlayerCharacter* pc, RE::Actor* attacker)
 	}
 }
 
+// 모션 시작: 찌르는 소리 (옵션에 따라 둔기는 둔기 소리)
+void Begin(RE::PlayerCharacter*, bool blunt)
+{
+	const bool useBlunt = blunt && Cfg().bluntSounds;
+	sound::Play(useBlunt ? (Alternate() ? sound::kBlunt1 : sound::kBlunt2) : sound::kStab, Cfg().criticalVolume.value);
+}
+
 void Stab(RE::PlayerCharacter* pc, RE::Actor* victim)
 {
-	sound::Play(Blunt(pc) ? (Alternate() ? sound::kBlunt1 : sound::kBlunt2) : sound::kStab, Cfg().criticalVolume.value);
 	Blur(victim, Cfg().blurStrength.value);
 	CameraShake(pc->GetPosition(), Cfg().stabShake.value, Cfg().shakeSeconds.value);
 	Rumble(Cfg().stabShake.value, Cfg().shakeSeconds.value);
 }
 
-// 킬무브 끝에 칼을 뽑는 소리
-void Withdraw(RE::PlayerCharacter* pc)
-{
-	if (!Blunt(pc)) sound::Play(sound::kDraw, Cfg().criticalVolume.value);
-}
+// 두 번째 타격(64프레임): 칼 뽑는 소리
+void Withdraw() { sound::Play(sound::kDraw, Cfg().criticalVolume.value); }
 }
